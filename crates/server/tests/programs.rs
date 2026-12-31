@@ -1128,11 +1128,11 @@ async fn a_failure_stops_the_other_daemons_until_someone_tries_again() {
     working.place.database.run(another).await;
     let changing = "SELECT coalesce(string_agg(id::text, ' '), '') FROM agents
          WHERE wanted_program IS NOT NULL AND program IS DISTINCT FROM wanted_program";
-    let one = async |working: &Working| {
+    let one = async |working: &Working, before: &str| {
         let id = async {
             loop {
                 let id = working.place.database.text(changing).await;
-                if !id.is_empty() {
+                if !id.is_empty() && id != before {
                     return id;
                 }
                 sleep(Duration::from_millis(100)).await;
@@ -1143,7 +1143,7 @@ async fn a_failure_stops_the_other_daemons_until_someone_tries_again() {
 
     // One after the other.
     working.choose().await;
-    let first = one(&working).await;
+    let first = one(&working, "").await;
     working.looks().await;
     assert_eq!(working.place.database.text(changing).await, first);
     assert_eq!(first.len(), 36);
@@ -1162,13 +1162,14 @@ async fn a_failure_stops_the_other_daemons_until_someone_tries_again() {
 
     // An answer from before that is about the last try.
     working.tries_again().await;
-    let next = one(&working).await;
+    let next = one(&working, "").await;
     working.runs_for(&first, failed).await;
     working.looks().await;
     assert_eq!(working.shows(|_| true).await["state"], "changing");
     working.runs_for(&next, runs(&sum)).await;
-    let second = one(&working).await;
-    assert_ne!(second, next);
+    // The server needs a moment to read that.
+    let second = one(&working, &next).await;
+    assert_eq!(second.len(), 36);
     working.runs_for(&second, runs(&sum)).await;
     working.shows(|host| host["state"] == "current").await;
     let asked = "SELECT max(program_asked)::text FROM agents";

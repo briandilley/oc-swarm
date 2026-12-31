@@ -21,9 +21,9 @@ use swarm_protocol::{
     PROTOCOL_VERSION,
     streams::{self, End, Tunnel},
     v1::{
-        Authorized, Backends, Challenge, ClaudeCode, FromSandbox, HostPrograms, Rejected,
-        SandboxReports, ServerMessage, Welcome, WorkerMessage, rejected::Reason, server_message,
-        worker_message,
+        Authorized, Backends, Challenge, ClaudeCode, FromSandbox, HostPrograms, HostSetups,
+        Rejected, SandboxReports, ServerMessage, Welcome, WorkerMessage, rejected::Reason,
+        server_message, worker_message,
     },
 };
 use tokio::{
@@ -234,6 +234,7 @@ async fn serve(
                 }
                 News::Backends(all) => hosts.offer(id, &all.backends).await.map_err(Into::into),
                 News::Claude(told) => plans.report_claude(id, told).await.map_err(Into::into),
+                News::Setups(told) => hosts.report_setups(id, told).await.map_err(Into::into),
                 News::Programs(told) => match sandboxes.programs.report(id, told).await {
                     Ok(changed) => {
                         if changed {
@@ -270,6 +271,7 @@ async fn serve(
                 Some(worker_message::Body::Backends(all)) => unsaved.add(News::Backends(all)),
                 Some(worker_message::Body::ClaudeCode(told)) => unsaved.add(News::Claude(told)),
                 Some(worker_message::Body::Programs(told)) => unsaved.add(News::Programs(told)),
+                Some(worker_message::Body::Setups(told)) => unsaved.add(News::Setups(told)),
                 // Fails once the connection is ending anyway.
                 Some(worker_message::Body::Tunnel(bytes)) => drop(arrived.send(bytes.into())),
                 Some(worker_message::Body::Hello(_)) => bail!("unexpected second hello"),
@@ -340,18 +342,19 @@ enum News {
     Backends(Backends),
     Claude(ClaudeCode),
     Programs(HostPrograms),
+    Setups(HostSetups),
 }
 
 /// The newest of each kind. Workers say most of it only once per connection, so it stays here while
 /// the database is away.
 #[derive(Default)]
 struct Unsaved {
-    news: Mutex<[Option<News>; 7]>,
+    news: Mutex<[Option<News>; 8]>,
     more: Notify,
 }
 
 impl Unsaved {
-    fn all(&self) -> MutexGuard<'_, [Option<News>; 7]> {
+    fn all(&self) -> MutexGuard<'_, [Option<News>; 8]> {
         self.news.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -389,6 +392,7 @@ impl News {
             Self::Backends(_) => 4,
             Self::Claude(_) => 5,
             Self::Programs(_) => 6,
+            Self::Setups(_) => 7,
         }
     }
 }

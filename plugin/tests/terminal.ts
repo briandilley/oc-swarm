@@ -123,6 +123,17 @@ export class Computer {
     return execFileSync(opencode, args, { cwd: join(this.home, folder), env: this.env, encoding: "utf8", timeout: PATIENCE })
   }
 
+  /** Where OpenCode's server is. OpenCode doesn't say that if it doesn't answer within two seconds, as on a busy computer. */
+  async address() {
+    for (let tries = 1; ; tries++) {
+      const status = this.run("service", "status")
+      const [url] = status.match(/http:\/\/\S+/) ?? []
+      if (url) return url
+      if (tries === 5) throw new Error(`OpenCode's server is gone: ${status}`)
+      await sleep(500)
+    }
+  }
+
   /** Runs what the person copied into another terminal, and returns everything that it says. */
   shell(command: string) {
     return execFileSync("/bin/sh", ["-c", `{ ${command}; } 2>&1`], { cwd: this.home, env: this.env, encoding: "utf8", timeout: PATIENCE })

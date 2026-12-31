@@ -33,7 +33,7 @@ use nix::{
     sys::wait::{WaitPidFlag, WaitStatus, waitpid},
     unistd::Pid,
 };
-use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use rustix::process::{Resource, Rlimit, getrlimit, nice, setrlimit};
 
 use crate::{
     accounts::name_of,
@@ -57,6 +57,9 @@ const LONGEST_END: Duration = Duration::from_secs(10);
 const PAUSE: u16 = 250;
 /// Apple's default is 256, which is too few for many tools.
 const OPEN_FILES: u64 = 10240;
+/// Whoever works on the Mac comes first. Only holds for what the helper starts, and not for what launchd starts for
+/// the account, such as simulators.
+const NICE: i32 = 10;
 
 fn mark_of(record: &Record) -> PathBuf {
     record.folder().join(STARTED)
@@ -67,19 +70,18 @@ pub fn check_room(_most: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Older workers only ask this, and offer both if it says yes.
+/// Older workers only ask this, and offer both if it says yes. So it says no as long as one of them can't.
 pub fn check_limits() -> Result<(), String> {
     check_kind(Kind::Sandbox)?;
     check_kind(Kind::Agent)
 }
 
-/// macOS has no limits for all sandboxes together. This says no until enough was tried with root rights, so that
-/// no worker offers it.
+/// `make` and `start` ask this too, so that no worker can have an agent here before we offer that.
 pub fn check_kind(kind: Kind) -> Result<(), String> {
-    Err(match kind {
-        Kind::Sandbox => "Sandboxes can't run directly on a Mac yet.".into(),
-        Kind::Agent => "Agents can't run directly on a Mac yet.".into(),
-    })
+    match kind {
+        Kind::Sandbox => Ok(()),
+        Kind::Agent => Err("Agents can't run directly on a Mac yet.".into()),
+    }
 }
 
 /// Waits until nobody watches the last time that this sandbox ran.
@@ -175,7 +177,7 @@ pub fn become_helper(helper: &str, arguments: &[String]) -> String {
 }
 
 /// Goes into the account, sets the only limits that macOS has for one, and finds its temporary folder.
-/// Nobody in the account can raise the number of processes again.
+/// Nobody in the account can raise the number of processes or the priority again.
 fn prepare(arguments: &[String]) -> Result<(&[String], String), String> {
     let [number, processes, arguments @ ..] = arguments else {
         return Err("The account or the number of processes is missing.".into());
@@ -190,7 +192,8 @@ fn prepare(arguments: &[String]) -> Result<(&[String], String), String> {
         setrlimit(Resource::Nproc, Rlimit { current, maximum })?;
         let maximum = getrlimit(Resource::Nofile).maximum;
         let current = Some(maximum.map_or(OPEN_FILES, |most| most.min(OPEN_FILES)));
-        setrlimit(Resource::Nofile, Rlimit { current, maximum })
+        setrlimit(Resource::Nofile, Rlimit { current, maximum })?;
+        nice(NICE).map(drop)
     };
     limit().map_err(|error| format!("Can't limit the sandbox: {error}."))?;
     let done = output(GETCONF, &["DARWIN_USER_TEMP_DIR"])?;

@@ -3,7 +3,7 @@
 Some teams want to finish small changes in the thread. So an administrator can choose **Merge too**, for the bot or for one channel. It is off at first.
 The whole design is in [its own document](../research/slack-bot.md).
 
-**The agent asks with a tool, `merge_pull_request`, and the server does it.** Nothing about [how Git travels](0073-the-server-passes-on-git-for-the-bot-in-slack.md) changes: The
+**The agent asks with a tool, `merge_pull_request`, and the server does it.** Nothing about [how Git travels](0080-the-server-passes-on-git-for-the-bot-in-slack.md) changes: The
 sandbox has no login, and a push only goes to the thread's own branch. Only the server ever has the login that can merge, for one repository.
 
 **The agent only names the repository.** Which pull request that is comes from `slack_work`, where the server noted it. At GitHub, it also has to be open, and from the thread's

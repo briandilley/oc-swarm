@@ -233,3 +233,77 @@ async fn only_the_name_of_a_shared_model_shows_that_it_is_in_use() {
             .contains(alex.word)
     );
 }
+
+/// What the script of a machine and its programs say can have anything in it, such as an address or a password
+/// that somebody put there by mistake.
+#[tokio::test]
+async fn only_administrators_read_what_a_script_says() {
+    const SAID: &str = "said-by-the-script";
+    // Only containers have scripts.
+    if on_qemu() {
+        return;
+    }
+    let two = Two::new().await;
+    let (place, riley) = (&two.place, &two.riley);
+    let home = &place.home;
+    let machine = add_machine(&home.alex, &home.host, "Third", "linux").await;
+    let riley_path = person(&home.alex, "riley").await;
+    set_access(&home.alex, &machine, &riley_path, true).await;
+    let script = format!("echo {SAID}-first; echo {SAID}-last >&2; exit 3 # {SAID}-never");
+    let image = home.alex.json(&home.settings).await["image"].take();
+    let change = json!({
+        "network": { "network": "proxy" }, "shares": shares(100, 100),
+        "sandboxes": {
+            "backend": "docker", "image": image, "script": script, "cpuMillis": 500, "memoryMb": 192,
+        },
+    });
+    done(home.alex.patch(&machine, change).await).await;
+    let shown = home
+        .alex
+        .wait_for(&machine, |one| {
+            one["setup"]["progress"]["state"] == "failed"
+        })
+        .await;
+    let progress = &shown["setup"]["progress"];
+    let output = progress["output"].as_str().unwrap();
+    for part in ["first", "last"] {
+        assert!(output.contains(&format!("{SAID}-{part}")), "{progress}");
+    }
+    assert!(!progress["problem"].to_string().contains(SAID));
+
+    let theirs = format!("/machines/{}", id(&machine));
+    let new = json!({ "name": "Third", "personal": true });
+    let sandbox = add(&riley.browser, &format!("{theirs}/sandboxes"), new).await;
+    let sandbox = format!("/sandboxes/{}", id(&sandbox));
+    let failed = |one: &Value| one["state"] == "failed";
+    let failed = riley.browser.wait_for(&sandbox, failed).await;
+    assert!(
+        failed["problem"]
+            .as_str()
+            .unwrap()
+            .contains("set up the image"),
+        "{failed}"
+    );
+    let new = json!({
+        "machineId": id(&machine), "aiConnectionId": riley.ids["ai"], "model": "test-model",
+        "text": "say: Hello",
+    });
+    let session = done(riley.browser.post("/sessions", new).await).await;
+    let session = format!("/sessions/{}", session["id"].as_str().unwrap());
+    let has_problem = |one: &Value| one["problem"] == failed["problem"];
+    riley.browser.wait_for(&session, has_problem).await;
+
+    let mut seen = readable(place, riley, &[]).await;
+    for path in [&sandbox, &session, &theirs, &machine] {
+        let answer = riley.browser.get(path).await;
+        seen.push((path.clone(), answer.text().await.unwrap()));
+    }
+    // Not even other administrators need it there.
+    let audit = home.alex.json("/audit").await.to_string();
+    seen.push(("the audit log".into(), audit));
+    seen.push(("the server's log".into(), home.server.log()));
+    seen.push(("the worker's log".into(), home.worker_files.log.text()));
+    for (at, text) in seen {
+        assert!(!text.contains(SAID), "{at}: {text}");
+    }
+}

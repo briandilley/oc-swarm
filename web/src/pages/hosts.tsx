@@ -13,7 +13,6 @@ import {
   Table,
   Text,
   Textarea,
-  TextInput,
 } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import { modals } from "@mantine/modals"
@@ -21,6 +20,7 @@ import { type ReactNode, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router"
 
 import {
+  type AgentText,
   type Backend,
   client,
   DIRECT,
@@ -33,6 +33,7 @@ import {
   type MachineSettings,
   type MachineUsage,
   type Person,
+  type RootChoice,
   request,
   type System,
   SYSTEMS,
@@ -45,6 +46,8 @@ import { NETWORKS } from "../network"
 import {
   bytes,
   confirm,
+  cores,
+  CoresInput,
   Empty,
   Facts,
   Gauge,
@@ -62,7 +65,9 @@ import {
   withoutSlash,
 } from "../parts"
 import { WhoCanUse } from "./access"
+import { aboutText } from "./agent-text"
 import { DirectIsOff, DirectSandboxes, putsAgentsOnHost } from "./direct"
+import { type Image, ImageFields, ImageSetup, imageOf } from "./image-setup"
 import { AgentDaemons, Capacity, People } from "./limits"
 
 function HostStatus({ host }: { host: Host }) {
@@ -140,6 +145,9 @@ export function Hosts() {
           <Button component={Link} to="/hosts/opencode" variant="default">
             OpenCode
           </Button>
+          <Button component={Link} to="/hosts/agent-text" variant="default">
+            What agents are told
+          </Button>
           <Button onClick={add}>Add host</Button>
         </Group>
       }
@@ -213,7 +221,7 @@ function MachineResources({ usage, host }: { usage: MachineUsage; host: Usage })
           label="CPU"
           used={usage.cpuMillis}
           total={host.processors * 1000}
-          about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${host.processors} processors`}
+          about={`${(usage.cpuMillis / 1000).toFixed(1)} of ${cores(host.processors)}`}
         />
         <Gauge label="Memory" used={usage.memoryBytes} total={host.memoryBytes} />
         <Group justify="space-between">
@@ -237,7 +245,7 @@ function MachineResources({ usage, host }: { usage: MachineUsage; host: Usage })
   )
 }
 
-function Resources({ usage }: { usage: Usage }) {
+function Resources({ usage, setupsBytes }: { usage: Usage; setupsBytes: number | null }) {
   return (
     <Section title="Resources" about="What the whole computer is using, including work outside the swarm.">
       <Stack>
@@ -245,12 +253,17 @@ function Resources({ usage }: { usage: Usage }) {
           label="CPU"
           used={usage.cpuPercent}
           total={100}
-          about={usage.processors === 1 ? "1 processor" : `${usage.processors} processors`}
+          about={cores(usage.processors)}
         />
         <Gauge label="Memory" used={usage.memoryUsedBytes} total={usage.memoryBytes} />
         {usage.disks.map((disk) => (
           <Gauge key={disk.path} label={`Disk ${disk.path}`} used={disk.usedBytes} total={disk.bytes} />
         ))}
+        {setupsBytes !== null && setupsBytes > 0 && (
+          <Text size="sm" c="dimmed">
+            {bytes(setupsBytes)} of that is what the scripts of its machines added to their images.
+          </Text>
+        )}
       </Stack>
     </Section>
   )
@@ -263,11 +276,18 @@ export function HostPage() {
 }
 
 function MachineForm(props: {
+  host: Host
   initial?: { name: string; system: System }
   button: string
   save: (machine: { name: string; system: System }) => Promise<unknown>
 }) {
-  const [system, setSystem] = useState<System>(props.initial?.system ?? "linux")
+  const { backends, direct } = props.host
+  // Every Mac names the way directly on it, also if nobody has set that up there.
+  const isThere = ({ name, problem }: Backend) => name !== DIRECT || direct || !problem
+  const runs = backends.length > 0 ? backends.filter(isThere).flatMap(({ systems }) => systems) : ["linux"]
+  // What a machine has already can stay.
+  const offered = SYSTEMS.filter(({ value }) => runs.includes(value) || value === props.initial?.system)
+  const [system, setSystem] = useState<System>(props.initial?.system ?? offered[0]?.value ?? "linux")
   return (
     <NameForm
       label="Name"
@@ -278,7 +298,12 @@ function MachineForm(props: {
     >
       <Select
         label="System"
-        data={SYSTEMS}
+        description={
+          backends.length === 0
+            ? "More may show here once this host has connected"
+            : offered.length === 1 && "The only one that this host can run"
+        }
+        data={offered}
         value={system}
         onChange={(value) => setSystem(value as System)}
         allowDeselect={false}
@@ -505,7 +530,7 @@ function HostDetails({ host }: { host: HostWithDetails }) {
         ]}
       />
 
-      {host.usage && <Resources usage={host.usage} />}
+      {host.usage && <Resources usage={host.usage} setupsBytes={host.setupsBytes} />}
 
       <Capacity
         limits={host}
@@ -526,7 +551,7 @@ function HostDetails({ host }: { host: HostWithDetails }) {
             onClick={() =>
               openForm(
                 "Add a machine",
-                <MachineForm button="Add machine" save={(machine) => request("POST", `${path}/machines`, machine)} />,
+                <MachineForm host={host} button="Add machine" save={(machine) => request("POST", `${path}/machines`, machine)} />,
               )
             }
           >
@@ -804,7 +829,8 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
   const safer = offered.filter(({ name }) => name !== DIRECT)
   const first = safer.find(({ problem }) => !problem) ?? safer[0]
   const [backend, setBackend] = useState(machine.backend ?? first?.name ?? "off")
-  const [image, setImage] = useState(machine.image)
+  const [setup, setSetup] = useState<Image>(imageOf(machine))
+  const { image } = setup
   const chosen = offered.find(({ name }) => name === backend)
   const isCurrent = backend === machine.backend
   // What the machine uses now can stay, even if the host doesn't have it any more.
@@ -821,6 +847,8 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
         sandboxes: {
           backend: backend === "off" ? null : backend,
           image: direct ? "" : images.length === 0 || images.includes(image) ? image.trim() : images[0],
+          // Only containers have one, and it stays while sandboxes are off.
+          ...(chosen?.containers && { script: setup.script }),
           cpuMillis: Math.round(Number(cpu) * 1000),
           memoryMb: Math.round(Number(memory) * 1024),
         },
@@ -881,23 +909,19 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
                 description="What is ready on the host"
                 data={images}
                 value={images.includes(image) ? image : images[0]}
-                onChange={(value) => setImage(value ?? "")}
+                onChange={(value) => setSetup({ ...setup, image: value ?? "" })}
                 allowDeselect={false}
               />
             ) : (
-              <TextInput
-                label="Image"
-                description="The host downloads it the first time, unless it has it already"
-                placeholder="debian:stable"
-                value={image}
-                onChange={(event) => setImage(event.currentTarget.value)}
-                required
-                autoCapitalize="none"
-                spellCheck={false}
-              />
+              <ImageFields machine={machine} value={setup} change={setSetup} />
+            )}
+            {!direct && images.length > 0 && (
+              <Text size="sm" c="dimmed">
+                Only containers can have a script that adds tools to their image.
+              </Text>
             )}
             <Group grow align="start">
-              <NumberInput label="CPU for each" value={cpu} onChange={setCpu} min={0.1} step={1} required />
+              <CoresInput label="CPU for each" value={cpu} onChange={setCpu} min={0.1} step={1} required />
               <NumberInput
                 label="Memory for each"
                 suffix=" GB"
@@ -913,7 +937,7 @@ function SandboxForm({ path, machine }: { path: string; machine: MachineSettings
           </>
         )}
         <Text size="sm" c="dimmed">
-          Existing sandboxes keep their settings.
+          {chosen?.containers ? "New sandboxes wait until the image is ready. Existing ones keep their settings." : "Existing sandboxes keep their settings."}
         </Text>
         <Group justify="flex-end">
           <Button type="submit" loading={save.isPending} disabled={!canChoose}>
@@ -1071,6 +1095,89 @@ function aboutNetwork({ host, backend, network, publicInternet, destinations, st
   return `${start} can only connect to ${count} approved ${count === 1 ? "destination" : "destinations"}.`
 }
 
+const PACKAGES = [
+  { value: "auto", label: "Automatic" },
+  { value: "on", label: "On" },
+  { value: "off", label: "Off" },
+]
+
+function aboutPackages(root: RootChoice, backend: Backend, isStuck: boolean) {
+  const none = "They only have the system packages that the image has."
+  if (root === "off") return `Agents aren't root in their containers. ${none}`
+  if (isStuck) return `Agents aren't root in their containers, because this host can't do that yet. ${none}`
+  if (root === "auto" && backend.rootWarning)
+    return `Agents aren't root in their containers, because this host's ${backend.label} isn't safe enough for that. ${none}`
+  return `Agents are root in their containers, so they can install system packages. A mistake in Linux or ${backend.label} can then reach further. For people who don't trust each other, use virtual machines.`
+}
+
+/** Whether agents may install system packages. Only containers have the choice. */
+function SystemPackages({ machine, path }: { machine: MachineSettings; path: string }) {
+  const { host, root, stillRoot, notRootYet, noRootByImage } = machine
+  const change = useChange((root: RootChoice) => request("PATCH", path, { root }))
+  const backend = host.backends.find(({ name }) => name === machine.backend)
+  // Containers from before a machine changed to something else keep it too.
+  const still = stillRoot > 0 && (
+    <Alert color="yellow" mb="sm">
+      {stillRoot === 1
+        ? "Agents are still root in 1 sandbox, until its owner resets it."
+        : `Agents are still root in ${stillRoot} sandboxes, until their owners reset them.`}
+    </Alert>
+  )
+  if (!backend?.containers) return still
+  const { rootProblem, rootWarning, label } = backend
+  const isStuck = host.tellsRoot === false || rootProblem !== ""
+  const choose = (root: RootChoice) => {
+    if (root !== "on" || !rootWarning) return change.mutate(root)
+    confirm({ title: "Let agents be root anyway?", text: rootWarning, action: "Turn on anyway", run: () => change.mutate(root) })
+  }
+  return (
+    <>
+      <Divider />
+      <Setting title="System packages" about={aboutPackages(root, backend, isStuck)}>
+        <Select
+          aria-label="System packages"
+          w={140}
+          data={PACKAGES}
+          value={root}
+          disabled={change.isPending}
+          onChange={(value) => choose(value as RootChoice)}
+          allowDeselect={false}
+        />
+      </Setting>
+      {root !== "off" && rootProblem && (
+        <Alert color="yellow" mb="sm">
+          {rootProblem}
+        </Alert>
+      )}
+      {root !== "off" && rootWarning && !isStuck && (
+        <Alert color="yellow" mb="sm">
+          {rootWarning}
+          {root === "auto" && " To let agents be root anyway, choose On."}
+        </Alert>
+      )}
+      {root !== "off" && host.tellsRoot === false && (
+        <Alert color="yellow" mb="sm">
+          This host needs an update first. Its worker is too old for this, so agents aren't root in any sandbox here yet.
+        </Alert>
+      )}
+      {still}
+      {notRootYet > 0 && (
+        <Text size="sm" c="dimmed" pb="sm">
+          {notRootYet === 1
+            ? "Agents aren't root in 1 sandbox from before. That changes once its owner resets it, which deletes everything in it."
+            : `Agents aren't root in ${notRootYet} sandboxes from before. That changes once their owners reset them, which deletes everything in them.`}
+        </Text>
+      )}
+      {noRootByImage > 0 && (
+        <Text size="sm" c="dimmed" pb="sm">
+          Agents aren't root in {noRootByImage === 1 ? "1 sandbox" : `${noRootByImage} sandboxes`}, because the image has USER in
+          its Dockerfile. That needs a newer {label} on this host, or an image without it.
+        </Text>
+      )}
+    </>
+  )
+}
+
 /** Until nothing has the normal network any more, as far as anyone can know. */
 function StillNormal({ machine: { host, stillNormal } }: { machine: MachineSettings }) {
   if (stillNormal === 0) return null
@@ -1126,6 +1233,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
   const navigate = useNavigate()
   const people = useApi<Person[]>("/people")
   const groups = useApi<PeopleGroup[]>("/groups")
+  const text = useApi<AgentText>(`${path}/agent-text`)
   const change = useChange((draining: boolean) => request("PATCH", path, { draining }))
   const remove = useChange(() => request("DELETE", path), { done: () => navigate(`/hosts/${host.id}`) })
   const choices = [
@@ -1142,7 +1250,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
         title="Sandboxes"
         about={
           machine.backend
-            ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each ${isUnlimited ? "counts as" : "can use"} ${machine.cpuMillis / 1000} CPU and ${machine.memoryMb / 1024} GB of memory${isUnlimited ? ", but macOS doesn't limit it to that" : ""}.`
+            ? `${[backendLabel(machine), machine.image].filter(Boolean).join(", ")}. Each ${isUnlimited ? "counts as" : "can use"} ${cores(machine.cpuMillis / 1000)} and ${machine.memoryMb / 1024} GB of memory${isUnlimited ? ", but macOS doesn't limit it to that" : ""}.`
             : "Nothing can run here until you choose how to make sandboxes."
         }
       >
@@ -1156,6 +1264,8 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
         </Button>
       </Setting>
       {machine.backend === DIRECT && !host.direct && <DirectIsOff host={host} />}
+      <ImageSetup machine={machine} path={path} />
+      <SystemPackages machine={machine} path={path} />
       <Divider />
       <Setting title="Network" about={aboutNetwork(machine)}>
         <Button
@@ -1170,6 +1280,12 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
       <StillNormal machine={machine} />
       <UnknownNetworks machine={machine} />
       <Divider />
+      <Setting title="What agents are told" about={aboutText(text.data)}>
+        <Button size="xs" variant="default" component={Link} to={`${path}/agent-text`} aria-label="Show what agents are told">
+          Show
+        </Button>
+      </Setting>
+      <Divider />
       <Setting title="Name and system" about={`${machine.name}, ${systemLabel(machine.system)}`}>
         <Button
           size="xs"
@@ -1178,6 +1294,7 @@ function MachineDetails({ machine }: { machine: MachineSettings }) {
             openForm(
               "Change machine",
               <MachineForm
+                host={host}
                 initial={machine}
                 button="Save"
                 save={(description) => request("PATCH", path, { description })}

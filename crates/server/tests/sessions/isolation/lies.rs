@@ -937,7 +937,8 @@ fn names_a_sandbox(body: &worker_message::Body) -> bool {
         | worker_message::Body::Heartbeat(_)
         | worker_message::Body::Backends(_)
         | worker_message::Body::ClaudeCode(_)
-        | worker_message::Body::Programs(_) => false,
+        | worker_message::Body::Programs(_)
+        | worker_message::Body::Setups(_) => false,
     }
 }
 
@@ -965,6 +966,9 @@ fn report(id: &str, status: Status, problem: &str) -> SandboxReport {
         wanted_number: None,
         workspace: "/lie".into(),
         program: None,
+        root: Some(true),
+        root_problem: String::new(),
+        earlier_setup: false,
     }
 }
 

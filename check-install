@@ -5,17 +5,20 @@
 #   ./check-install                      builds both, and does all steps, in the order of their names
 #   ./check-install --build              only builds, into target/install, which later runs use as long as it is there
 #   ./check-install --steps 1-install 5  only these, with what is built. Some need others before them
+#   ./check-install --from 0.1.0-beta.12 updates from that version to this source. It gets that one from GitHub, exactly as
+#                                        people have it, and does rehearsal/from-published.sh instead of the steps
 # It needs Linux with Docker, QEMU, KVM, Node and OpenSSL. rehearsal/stand-ins.mjs says what the machines find.
 #
 # Each step is a file in rehearsal/steps, which this reads. It uses what comes below, under "For the steps". To look
 # around in a machine after something went wrong, set KEEP=yes. This then waits, and says how. On a computer that has other
-# things to do, CHECK_CPUS=8 lets the builds use only so many processors.
+# things to do, CHECK_CPUS=8 lets the builds use only so many processors. The machines have Debian's Docker. With
+# MACHINE_DOCKER=29.10.2, they have that version instead.
 set -eu
 cd "$(dirname "$0")"
 source=$PWD
 
 A=0.9.0-beta.1 B=0.9.0-beta.2
-only_build='' steps=$(cd rehearsal/steps && ls)
+only_build='' published='' steps=$(cd rehearsal/steps && ls)
 case ${1-} in
   "") ;;
   --build) only_build=yes ;;
@@ -23,6 +26,9 @@ case ${1-} in
     shift
     # The start of a name is enough.
     steps=$(for one; do (cd rehearsal/steps && ls "$one"*) || exit 1; done) ;;
+  --from)
+    A=${2-} published=yes steps=../from-published.sh
+    echo "$A" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?' || { echo "Say a version, such as 0.1.0-beta.12." >&2; exit 1; } ;;
   *) echo "See the first lines of ./check-install." >&2; exit 1 ;;
 esac
 
@@ -100,7 +106,7 @@ build() {
   BUILDX_BUILDER=$name deploy/ready-made/build "$1" "$(commit_of "$1")" "$built/$1" > "$said" 2>&1 || wrong "$1 can't be built"
   touch "$built/$1/done"
 }
-build "$A"
+[ -n "$published" ] || build "$A"
 build "$B"
 [ -z "$only_build" ] || exit 0
 
@@ -141,6 +147,11 @@ done
 echo "Making a new computer."
 mkdir "$folder/image" "$folder/disks"
 cp rehearsal/machine.Dockerfile "$folder/image/Dockerfile"
+case ${MACHINE_DOCKER-} in
+  "") ;;
+  *[!0-9.]*) echo "Set MACHINE_DOCKER to a version, such as 29.10.2." >&2; exit 1 ;;
+  *) sed "s/VERSION/$MACHINE_DOCKER/" rehearsal/newer-docker.Dockerfile >> "$folder/image/Dockerfile" ;;
+esac
 cp rehearsal/obey.sh rehearsal/typing.sh "$folder/ca.crt" "$folder/image/"
 docker build -q -t "$name" "$folder/image" > "$said" 2>&1 || wrong "the computer can't be made"
 # Only root can give files to other users.
@@ -262,6 +273,29 @@ publish() {
   mv "$state/newest.new" "$state/newest"
 }
 
+# publish_real <version>: the same for one that is really out, with the files, the images and the plugin that people got.
+publish_real() {
+  to=$state/releases/$1 npm=$state/npm/$1 arch=$(docker version --format '{{.Server.Arch}}')
+  from=https://github.com/briandilley/oc-swarm/releases/download/v$1
+  mkdir "$to"
+  mkdir -p "$npm"
+  for file in oc-swarm-downloads.txt "oc-swarm-worker-linux-$arch.tar.gz" "oc-swarm-linux-$arch.tar.gz"; do
+    curl -fsSL --retry 3 -o "$to/$file" "$from/$file" || wrong "$file of $1 can't be downloaded"
+  done
+  # Newer versions have fewer parts.
+  sed -nE "s/^download (server|builder|phones|tools) $arch (sha256:[0-9a-f]{64}) .*/\1 \2/p" "$to/oc-swarm-downloads.txt" > "$folder/images"
+  while read -r part sum; do
+    skopeo copy -q --preserve-digests --dest-tls-verify=false "docker://ghcr.io/briandilley/oc-swarm/$part@$sum" \
+      "docker://127.0.0.1:$(cat "$state/registry")/briandilley/oc-swarm/$part@$sum" > "$said" 2>&1 < /dev/null || wrong "$part of $1 can't be copied"
+  done < "$folder/images"
+  commit=$(curl -fsSL --retry 3 -H 'accept: application/vnd.github.sha' "https://api.github.com/repos/briandilley/oc-swarm/commits/v$1") ||
+    wrong "GitHub doesn't say which commit $1 is"
+  echo "$1 $commit" >> "$state/commits"
+  curl -fsSL --retry 3 -o "$npm/plugin.tgz" "https://registry.npmjs.org/oc-swarm/-/oc-swarm-$1.tgz" || wrong "the plugin of $1 can't be downloaded"
+  tar -xzOf "$npm/plugin.tgz" package/package.json > "$npm/package.json"
+  echo "$1" > "$state/newest"
+}
+
 # withdraw <version>: as if it had never come out.
 withdraw() {
   grep -vFx "$1" "$state/newest" > "$state/newest.new" || :
@@ -360,7 +394,7 @@ fi
 mkdir -p "$state/hosts/registry.npmjs.org${OPENCODE%/*}"
 cp "$file" "$state/hosts/registry.npmjs.org$OPENCODE"
 
-publish "$A"
+if [ -n "$published" ]; then publish_real "$A"; else publish "$A"; fi
 for step in $steps; do
   echo "== $step"
   # shellcheck disable=SC1090 # Each of them.

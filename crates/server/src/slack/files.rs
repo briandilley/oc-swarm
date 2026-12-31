@@ -14,8 +14,11 @@ use super::{
     note,
     text::{Said, visible},
 };
-use crate::prompt_files::{LARGEST, MOST_FILES, NewFile};
+use crate::prompt_files::{MOST_FILES, NewFile, NotTaken};
 
+/// For one prompt, together. Less than people can send on the page, because everything that waits for the
+/// bot counts as one person's, and one thread must not take the room of all others.
+const LARGEST: i64 = 20 << 20;
 const LONGEST_NAME: usize = 200;
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(3);
 /// After that many files without an answer, the others of a message aren't asked for either.
@@ -134,6 +137,7 @@ impl SlackBot {
         let received = self.files.receive(&bot.user, new, Box::pin(parts.fuse()));
         Ok(match received.await? {
             Ok(()) => None,
+            Err(NotTaken::NoRoom(_)) => Some("the server has no room for more files right now"),
             Err(_) => Some("it didn't arrive whole, or too many files wait already"),
         })
     }

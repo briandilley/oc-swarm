@@ -4,8 +4,8 @@ Alex wants to see their sessions in OpenCode Mobile while all their own computer
 knows computers with OpenCode, so the swarm has to look like one. A stock OpenCode with our plugin runs
 for each person in a container next to the server, and the server stands between it and the phones.
 
-All of this is off unless the installation has that container (`SWARM_PHONES`). Without it, there are no
-such routes, and no page mentions phones.
+All of this is only there if the installation has that container, which `SWARM_PHONES=off` leaves out. Without
+it, there are no such routes, and no page mentions phones.
 
 ## The server pairs phones itself
 
@@ -53,6 +53,35 @@ has what it knows:
 OpenCode itself, so it fails for a new version until someone has decided about each new route. Until then
 the server refuses those.
 
+## Files stay on the server
+
+The app sends a video or a PDF before its prompt, with a route that writes a file where OpenCode is. That one never
+gets through. **The server takes the file itself**, before anything reads the body, and keeps it like those from **Add
+files** ([ADR 0032](0032-files-of-a-prompt-wait-on-the-server.md)), with the same limits. Neither the container nor
+the OpenCode in it gets the file, or any way to write one.
+
+The app also says where the file should be. The server only accepts `/tmp/uploads/<uuid>/<name>`, takes the ID and the
+name from that, and writes nothing there. The ID only counts among the files of the same person.
+
+It never answers "not found", because the app then takes this for a server without files until someone opens it again.
+Who sends more than three files at once gets "try again", which the app does by itself. So does an upload that stood
+still for too long. Other refusals are final, such as for a file that is too large.
+
+The prompt names its files twice: in notes that the app has for itself, and as lines in the text, such as ``Attached
+file: `/tmp/uploads/…/clip.mov` ``. Nothing is there, so the plugin takes out the lines of the files in the notes, and
+sends their IDs instead. A line that someone wrote themselves isn't in the notes, and stays. The server then gives the
+files to the prompt like any others. The notes stay in the copy of the session, because the app shows files by them.
+
+A prompt can wait in that OpenCode until the agent is done. So once the server sees such a prompt, its files stay for a
+day, and not only for an hour. If the server then refuses the prompt, it is an hour again, because the app sends them
+under new IDs with the next one. The server doesn't hear of a prompt that the plugin refuses, such as the first one for
+a machine that is offline. Its files stay for the day, and count for the 400 MB of their person.
+
+The app has one text for everything that can go wrong with a file. So the page of a session says it if the last one
+was too large, or if there was no room for it. The app doesn't tell for which session a file is, only on which
+machine. The line is in all of the person's sessions there, for an hour or until a file from the phone arrives. The
+server only remembers it in memory.
+
 ## Who an OpenCode belongs to
 
 The server alone decides that, from the phone's token. Nothing in a request can name another person, and
@@ -82,17 +111,36 @@ If more people use their phones than there is room for, the app hears that it sh
 only show that something went wrong, so the web page tells that person why their phone waits. Nobody
 else sees that, and the server only remembers it in memory for a minute and a half.
 
-## One setting turns it on
+## It is on, and one setting turns it off
 
-An administrator sets `SWARM_PHONES=on`, and `deploy/start` adds the container. It refuses that without an
-`https://` address of the administrator's own, because the app would refuse the certificate that the server makes.
+At first, an administrator had to set `SWARM_PHONES=on`. Most people never read about the setting, and whoever
+wanted to add a phone had to ask an administrator first. **It is on now, because it gives nobody access by
+itself:** a phone only gets in after its person added it, with a code and an answer on the web page. Until
+then, it costs a download of about 135 MB, a container without a network, and a port where nobody without a
+sign-in learns anything but the certificate. `SWARM_PHONES=off` takes all of that away, and no update brings it
+back.
+
+**`deploy/start` knows whether somebody chose.** Whoever set `on` wants phones, so a wrong setting or a taken port
+is an error for them, and a failed download stops a new server or an update. If nobody chose, no problem with
+phones may ever keep a server from starting or an update from going through. Then the server runs without them, and one line says why and what to
+do. So their part is downloaded after the others and may be missing, their port is tried by itself, and if
+the server doesn't start with them, it starts without. The image is only fetched for the version that the server
+really has. An update that goes back brings no phones to a server that had none.
+
+**What passes takes nothing away.** The copies of people's sessions only go if someone chooses `off`, and not if a
+port is taken for a day.
+
+Versions before this take "not set" for `off`. We don't write `on` into the settings during an update to
+help them, because that would turn every later problem into an error. Whoever goes back by hand sets it
+themselves, or loses the copies, which come back by themselves.
 
 **Phones can't take the server down.** `deploy/start` starts the server first and the container after it. Then
 it asks the server whether the container answers. If not, it says so and still succeeds, or an upgrade
 would go back only because of phones.
 
 **Both images change together,** also when an upgrade goes back or a backup is restored, because the
-container refuses a server that speaks another version. Turning phones off deletes the container and
+container refuses a server that speaks another version. If one of another version is left under the server's
+name, `deploy/start` gets the right one or goes on without it. Turning phones off deletes the container and
 the copies in it.
 
 ## The container isn't trusted

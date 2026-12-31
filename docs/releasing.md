@@ -15,6 +15,32 @@ the [install command](#the-install-command) and [Homebrew](#homebrew) follow by 
 A version has the server's images, the worker for Linux and for Macs with Apple silicon, and the program `oc-swarm` for Linux and macOS. The
 program is built last, because it has the checksums of everything else in it.
 
+## The standard script for sandboxes
+
+`crates/server/src/setups/standard.sh` sets up the image for new machines. Debian's packages are always the newest ones, but Node, `pnpm`, `uv`, `mise` and `gh` have a
+fixed version with a checksum. Nothing raises them by itself, so the maintainers do. Look about once a month whether there are newer ones, and
+at once if one of them had a security problem:
+
+1. The script says at which address each maker publishes the checksums. Change the version and both sums. Take the newest Node with long-term support.
+2. Try it with Docker on Intel and on ARM. It ends with "Everything is there.":
+
+   ```sh
+   docker run --rm -i debian:13 sh < crates/server/src/setups/standard.sh
+   docker run --rm -i ubuntu:26.04 sh < crates/server/src/setups/standard.sh
+   ```
+
+3. On Linux with Docker, QEMU and KVM, this test sets up a machine with it as people do. Then it uses the tools in sandboxes with and
+   without root, and in a virtual machine. It needs a PostgreSQL in `TEST_POSTGRES`, as `./check` starts one:
+
+   ```sh
+   cargo build --workspace && ./crates/helper/build
+   cargo test -p swarm-server --test standard_setup -- --ignored --nocapture
+   ```
+
+4. If a tool now comes from another site, change the list of new machines in a migration too, and name the site in [Update the swarm](guide/updates.md).
+
+Machines keep their script. Their page says that the standard one has changed, and shows the difference.
+
 ## Publish a stable version
 
 `main` publishes nothing until someone has [turned on stable versions](#turn-on-stable-versions) once. After that, move `main` to a beta that
@@ -30,6 +56,14 @@ It gets the number that the beta was for. A pull request from `develop` to `main
 
 To know before that whether it will pass, open **Actions > Complete check > Run workflow** and choose `develop`. If that passes, the same
 commit isn't checked again. GitHub only shows that button once `main` has this workflow.
+
+## Look for new holes in Docker
+
+Before each stable version, and whenever you hear of one, a maintainer reads what is new since the date in
+[ADR 0071](adr/0071-agents-are-root-in-their-containers.md#which-versions-are-safe-enough), in the lists of advisories and the release notes that are linked there. The notes name holes that the lists don't have. If one fits root in our containers,
+raise the version at the top of `crates/worker/src/docker/root.rs`, and in [the guide](guide/hosts.md#if-the-hosts-docker-is-older), [the setup](guide/setup.md) and
+[the updates](guide/updates.md). In any case, add it to the list there, and change the date. Hosts with an older Docker then stop giving root
+to new sandboxes by themselves, once they have the new version, and their page says why.
 
 ## Choose a higher number
 
@@ -78,9 +112,11 @@ if they shouldn't wait for the next version.
   **Re-run jobs > Re-run failed jobs**.
 - **Publishing ended in the middle:** press **Re-run failed jobs**. It finishes the same version. Nobody gets a version before all its files are there.
 - **`Say if it wasn't published` failed:** another job above it failed or was cancelled. Press **Re-run failed jobs**.
+- **`Look what the names of the images are for` or `Say where the named images were built` failed:** the version is out and works. Only `gh attestation verify` doesn't know its images by name
+  yet. Press **Re-run failed jobs**.
 - **No Mac comes:** the job waits, and later versions of the same branch wait behind it. GitHub gives up after a day. A version never comes out without
   its files for Macs. Look at [githubstatus.com](https://www.githubstatus.com/), and run the failed jobs again later. If the run says that there is no
-  `macos-26` any more, take a newer one in `.github/workflows/build.yml`.
+  `macos-26` any more, take a newer one in each file of `.github/workflows/` that names it.
 - **It says something about workflows:** a later push changed the files in `.github/workflows`, and GitHub then doesn't let the run make a tag.
   That push gets the number.
 - **A version has a serious problem:** publish the next one. A published version never changes and never goes away.
@@ -115,7 +151,7 @@ itself on whether it does. Only the owner of the account can change that, in a b
 1. On your profile at GitHub, open **Packages**, and then `oc-swarm/server`.
 2. Press **Package settings** on the right, and at the bottom, under **Danger Zone**, **Change visibility**.
 3. Select **Public**, type the name of the package, and press **I understand the consequences, change package visibility**. That can't be undone.
-4. Do the same for `oc-swarm/builder`, `oc-swarm/phones` and `oc-swarm/tools`.
+4. Do the same for `oc-swarm/builder` and `oc-swarm/phones`.
 5. Open the run again, and press **Re-run jobs > Re-run failed jobs**. Nothing was published before that.
 
 ### Turn on stable versions
@@ -180,6 +216,10 @@ install command on, in new virtual machines. These have no internet. Stand-ins i
 It needs Linux with Docker, QEMU, KVM, Node and OpenSSL. It keeps what it built in `target/install`. Delete that folder after a change of the source. For the step that takes over a copy of the source, it
 gets `0.1.0-beta.5` from the real GitHub, once.
 
+`./check-install --from 0.1.0-beta.12` updates from a version that is really out to this source, on a computer with a server, a host, a sandbox
+and a phone. It gets that version from GitHub and npm. Run it before a version that changes the database, the scripts or the parts of a version.
+`MACHINE_DOCKER=29.10.2 ./check-install …` gives the computers that version of Docker instead of Debian's older one.
+
 ## Where the number is
 
 Only in Git's tags, and in the plugin's package at npm. No file here has it, so please don't add one. `./version` says what a copy is:
@@ -205,8 +245,8 @@ The server, the worker, the web pages and OpenCode's plugin show the same. Progr
 - **Pull requests of others can publish nothing.** They run without secrets and can only read.
 - **Only three jobs change what people get,** and only after a push to `develop` or `main`. **Publish** runs nothing but `./release`.
   **Publish the plugin at npm** runs only `plugin/npm/publish.mjs`. The website's job runs `site/build`, only on `main`, and that brings the
-  install command too. Two more jobs may write, before **Publish**, and start nothing that was built: one puts images into the registry, where
-  nobody can find them by a name yet, and one signs where the files were built.
+  install command too. Three more jobs may write, and start nothing that was built. Before **Publish**, one puts images into the registry, where
+  nobody can find them by a name yet, and one signs where the files were built. After it, one signs the same for the names of the images.
 - **To compare by hand:** the notes of each version name its full commit. `git rev-parse HEAD` says yours. Git works that number
   out from all files and their history, so two copies with the same number have the same source.
 

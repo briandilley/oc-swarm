@@ -36,7 +36,7 @@ oc-swarm server
 The first line installs the program `oc-swarm`, which looks after everything here. It says where it goes, and may ask for your password. With
 Homebrew, use `brew install briandilley/oc-swarm/oc-swarm` instead.
 
-The second line starts the server. The first time, it downloads about 215 MB, checks it and starts everything. At the end, it prints three things:
+The second line starts the server. The first time, it downloads about 350 MB, checks it and starts everything. At the end, it prints three things:
 
 - **the server's address,** such as `https://192.168.1.20:8080`
 - **its fingerprint.** OpenCode shows the same one when you connect it, so keep it
@@ -79,8 +79,7 @@ A **host** is a computer that runs agents. It needs systemd and Docker.
    oc-swarm host https://192.168.1.20:8080 --fingerprint 3f9a…
    ```
 
-4. It downloads the host's program and asks for the code. Then it gets the image that sandboxes start from, about 175 MB, and the
-   host's page says **Online**.
+4. It downloads the host's program and asks for the code. The host's page then says **Online**.
 
 It starts with the computer from now on. Repeat this for each Linux computer that you want to add.
 
@@ -93,7 +92,8 @@ a Linux computer like any other. We haven't tried this on Windows.
 
 ### Mac
 
-A Mac with Apple silicon can be a host for Linux containers. **Agents can't use Xcode there yet.**
+A Mac with Apple silicon can be a host for Linux containers. For Xcode, it can also have
+[sandboxes directly on the Mac](mac.md#sandboxes-directly-on-the-mac).
 
 1. Install Docker there, and see that the Mac doesn't go to sleep. [Use a Mac as a host](mac.md#before-you-start) says how.
 2. Then follow the steps for Linux above. The page shows the same commands for a Mac. Run them **without `sudo`**, as the user who runs
@@ -111,10 +111,14 @@ People don't choose a host, but one of its **machines**, such as "Linux containe
 
    ![A new machine, with nothing chosen yet](../pictures/setup-machine.png)
 
-2. Next to **Sandboxes**, press **Set up**. Choose Docker, enter the image `swarm-tools`, which the host has already, and how much CPU and
-   memory each sandbox gets. Press **Save**.
+2. Next to **Sandboxes**, press **Set up**. Docker, an image and [a script that adds tools](hosts.md#the-image-and-its-script) are filled in. Choose how many
+   CPU cores and how much memory each sandbox gets, and press **Save**. Once you have
+   chosen the network too, the host downloads about 500 MB for this, and the first sandbox waits some minutes for it.
 
-   ![Docker, with the image swarm-tools](../pictures/setup-machine-sandboxes.png)
+   ![Docker, with the image debian:13 and the standard script](../pictures/setup-machine-sandboxes.png)
+
+   Agents can then install system packages in their sandboxes, if the host has Docker 29.10.1 or newer. If people who don't trust each other share this machine,
+   [turn that off or use virtual machines](hosts.md#let-agents-install-system-packages).
 
 3. Next to **Network**, press **Choose**. With **Normal network**, most things work at once, but sandboxes also reach your home network.
    With **Through the proxy**, they only reach [the sites that you approve](hosts.md#choose-how-sandboxes-connect). The list has the usual ones already.
@@ -196,20 +200,14 @@ Each person does this on their own computer, with macOS or Linux and [OpenCode](
 
 ## 8. Connect OpenCode on your phone
 
-First, the administrator turns this on. On the server's computer, run this:
-
-```sh
-oc-swarm settings SWARM_PHONES=on
-oc-swarm server
-```
-
-Then each person adds their own phone:
+Each person adds their own phone. If you don't want phones in your swarm, [turn them off](phone.md#turn-it-off).
 
 1. Install OpenCode Mobile on the phone.
 2. On your computer, open the menu under your name, then **Where you're signed in**, and press **Add a phone**.
 3. **Have the phone trust the swarm.** Choose **iPhone** or **Android**, scan the QR code with the phone's camera, and install the certificate as the
    page says. On an iPhone, you also have to turn it on in the settings. You do this once. With [a domain](domain.md), this step isn't there.
-4. **Connect OpenCode Mobile.** Press **Show a QR code** and scan it with the app. When the page asks whether the phone is yours, press **Yes, it's mine**.
+4. **Connect OpenCode Mobile.** Press **Show a QR code**. In the app, tap **Scan Code** and scan it. When the page asks whether the phone is
+   yours, press **Yes, it's mine**. If that doesn't work, [this may help](phone.md).
 
 ![Adding a phone](../pictures/setup-phone.png)
 

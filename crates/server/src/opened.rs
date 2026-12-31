@@ -6,7 +6,7 @@ use std::{
     convert::Infallible,
     io,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     task::{Context, Poll, ready},
     time::Duration,
 };
@@ -18,17 +18,17 @@ use swarm_protocol::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, sleep, sleep_until, timeout},
 };
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use uuid::Uuid;
 
 use crate::{
-    commands::LOST_HOST,
+    commands::{LOST_HOST, short},
     hosts::NetworkKind,
     identity::SignedIn,
     lasting::Lasting,
+    places::{Places, Taken},
     ports::WORKER_TOO_OLD,
     sandboxes::{Denied, Sandboxes},
 };
@@ -38,8 +38,6 @@ const MOST_OPENED: usize = 16;
 /// Half of what a sandbox and a host can work on, so that agents, terminals and files go on.
 const MOST_IN_SANDBOX: usize = 64;
 const MOST_ON_HOST: usize = 256;
-/// Pages load many things at once. What is too much at first waits for its turn.
-const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// A program in the sandbox answers at once or not at all, so its host is stuck after this long.
 const LONGEST_CONNECT: Duration = Duration::from_secs(20);
 /// How long it may take to hear that a port is closed after its sandbox is gone.
@@ -52,7 +50,8 @@ pub struct OpenedPorts {
     sandboxes: Sandboxes,
     lasting: Lasting,
     all: All,
-    places: Places,
+    /// How many connections go to each host and each sandbox. Pages load many things at once.
+    places: Places<Uuid>,
 }
 
 /// Why there is no connection.
@@ -140,7 +139,7 @@ impl OpenedPorts {
     pub async fn connect(&self, id: Uuid) -> Result<Connection, NoConnection> {
         let opened = self.all.get(id).ok_or(NoConnection::Closed)?;
         let connect = async {
-            let place = self.places.take(opened.host, opened.sandbox).await?;
+            let place = take(&self.places, opened.host, opened.sandbox).await?;
             let reached = timeout(LONGEST_CONNECT, self.reach(&opened)).await;
             match reached.unwrap_or_else(|_| Err(LOST_HOST.into())) {
                 Ok(program) => Ok(Connection::new(program?, opened.clone(), place)),
@@ -172,7 +171,7 @@ impl OpenedPorts {
         };
         match answer.await.map_err(|_| LOST_HOST)?.body {
             Some(Body::Done(_)) => Ok(Ok(stream)),
-            Some(Body::Problem(problem)) => Ok(Err(problem.chars().take(300).collect())),
+            Some(Body::Problem(problem)) => Ok(Err(short(&problem))),
             _ => Err(LOST_HOST.into()),
         }
     }
@@ -301,45 +300,12 @@ impl All {
     }
 }
 
-/// How many connections go to each host and each sandbox. Each place in use keeps its own count
-/// alive.
-#[derive(Clone, Default)]
-struct Places(Arc<Mutex<HashMap<Uuid, Weak<Semaphore>>>>);
-
-struct Place {
-    _on_host: OwnedSemaphorePermit,
-    _in_sandbox: OwnedSemaphorePermit,
-}
-
-impl Places {
-    fn of(&self, id: Uuid, most: usize) -> Arc<Semaphore> {
-        let mut all = lock(&self.0);
-        if let Some(places) = all.get(&id).and_then(Weak::upgrade) {
-            return places;
-        }
-        all.retain(|_, places| places.strong_count() > 0);
-        let places = Arc::new(Semaphore::new(most));
-        all.insert(id, Arc::downgrade(&places));
-        places
-    }
-
-    async fn take(&self, host: Uuid, sandbox: Uuid) -> Result<Place, String> {
-        // First in the sandbox. What waits there must not take a place from others on the host.
-        let in_sandbox = self.of(sandbox, MOST_IN_SANDBOX);
-        let on_host = self.of(host, MOST_ON_HOST);
-        let until = Instant::now() + LONGEST_WAIT;
-        let wait = async |places: Arc<Semaphore>, full: String| {
-            let place = tokio::time::timeout_at(until, places.acquire_owned()).await;
-            place.ok().and_then(Result::ok).ok_or(full)
-        };
-        let full = format!("This sandbox has {MOST_IN_SANDBOX} connections open already.");
-        let in_sandbox = wait(in_sandbox, full).await?;
-        let full = "This machine has too many connections open already.".into();
-        Ok(Place {
-            _on_host: wait(on_host, full).await?,
-            _in_sandbox: in_sandbox,
-        })
-    }
+async fn take(places: &Places<Uuid>, host: Uuid, sandbox: Uuid) -> Result<Taken, String> {
+    let full = format!("This sandbox has {MOST_IN_SANDBOX} connections open already.");
+    // First in the sandbox. What waits there must not take a place from others on the host.
+    let in_sandbox = (sandbox, MOST_IN_SANDBOX, full);
+    let full = "This machine has too many connections open already.".into();
+    places.take([in_sandbox, (host, MOST_ON_HOST, full)]).await
 }
 
 /// A connection to a program in a sandbox. Reading and writing fail once its port is closed.
@@ -348,14 +314,14 @@ pub struct Connection {
     port: Arc<Opened>,
     /// One for each direction, because different tasks may wait for them.
     closed: [Pin<Box<WaitForCancellationFutureOwned>>; 2],
-    _place: Place,
+    _place: Taken,
 }
 
 const READING: usize = 0;
 const WRITING: usize = 1;
 
 impl Connection {
-    fn new(stream: Stream, port: Arc<Opened>, place: Place) -> Self {
+    fn new(stream: Stream, port: Arc<Opened>, place: Taken) -> Self {
         port.use_now();
         let closed = [(); 2].map(|()| Box::pin(port.closed.clone().cancelled_owned()));
         Self {
@@ -428,6 +394,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::places;
 
     const RILEY: Uuid = Uuid::from_u128(1);
     const ALEX: Uuid = Uuid::from_u128(2);
@@ -461,7 +428,7 @@ mod tests {
 
     async fn connection(all: &All, id: Uuid) -> (Connection, Stream) {
         let (near, far) = stream().await;
-        let place = Places::default().take(HOST, SANDBOX).await.unwrap();
+        let place = take(&Places::default(), HOST, SANDBOX).await.unwrap();
         (Connection::new(near, all.get(id).unwrap(), place), far)
     }
 
@@ -531,19 +498,19 @@ mod tests {
         let places = Places::default();
         let mut taken = Vec::new();
         for _ in 0..MOST_IN_SANDBOX {
-            taken.push(places.take(HOST, SANDBOX).await.unwrap());
+            taken.push(take(&places, HOST, SANDBOX).await.unwrap());
         }
         let start = Instant::now();
-        let full = places.take(HOST, SANDBOX).await.err().unwrap();
+        let full = take(&places, HOST, SANDBOX).await.err().unwrap();
         assert_eq!(full, "This sandbox has 64 connections open already.");
-        assert_eq!(start.elapsed(), LONGEST_WAIT);
+        assert_eq!(start.elapsed(), places::LONGEST_WAIT);
 
         let start = Instant::now();
         let free = async {
             sleep(Duration::from_secs(3)).await;
             taken.pop();
         };
-        let (next, ()) = tokio::join!(places.take(HOST, SANDBOX), free);
+        let (next, ()) = tokio::join!(take(&places, HOST, SANDBOX), free);
         assert!(next.is_ok());
         assert_eq!(start.elapsed(), Duration::from_secs(3));
         taken.push(next.unwrap());
@@ -551,17 +518,16 @@ mod tests {
         // Other sandboxes there go on, until the host has too many.
         for n in MOST_IN_SANDBOX..MOST_ON_HOST {
             let other = Uuid::from_u128(100 + n as u128 / 64);
-            taken.push(places.take(HOST, other).await.unwrap());
+            taken.push(take(&places, HOST, other).await.unwrap());
         }
-        let full = places.take(HOST, Uuid::from_u128(5)).await.err().unwrap();
+        let full = take(&places, HOST, Uuid::from_u128(5)).await.err().unwrap();
         assert!(full.starts_with("This machine has too many"), "{full}");
-        let elsewhere = places.take(Uuid::from_u128(6), Uuid::from_u128(7)).await;
+        let elsewhere = take(&places, Uuid::from_u128(6), Uuid::from_u128(7)).await;
         taken.push(elsewhere.unwrap());
 
         // Nothing is counted twice or kept for ever.
         taken.clear();
-        assert!(places.take(HOST, SANDBOX).await.is_ok());
-        assert_eq!(lock(&places.0).len(), 2);
+        assert!(take(&places, HOST, SANDBOX).await.is_ok());
     }
 
     #[tokio::test(start_paused = true)]

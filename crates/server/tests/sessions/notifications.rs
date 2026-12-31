@@ -123,9 +123,12 @@ async fn a_phone_hears_of_its_own_prompts_and_of_sessions_it_follows() {
 
     // The next prompt isn't from that phone, so only the one that follows the session hears of it. The
     // answers of the service lead nowhere.
-    let web = place.start("say: Hello").await;
-    turn(place, &web, 0).await;
+    place.asked.hold(true);
+    let web = place.start("say: Hel|lo").await;
     two.always(&second, &copied(&web), true).await;
+    place.asked.hold(false);
+    assert!(two.is_for(&service.wait_for(1).await[0]));
+    turn(place, &web, 0).await;
     two.always(&second, "ses_first", true).await;
     service.say(Says::Elsewhere);
     all.work(&session, "reject: No").await;

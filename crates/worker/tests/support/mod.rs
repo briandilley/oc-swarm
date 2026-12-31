@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "each test program uses only a part")]
 
 pub mod left;
+pub mod odd_docker;
 pub mod stand_in;
 pub mod tools;
 
@@ -27,7 +28,9 @@ use swarm_protocol::{
 use swarm_worker::{
     accounts::{Accounts, SOCKET},
     agents::Program,
-    backend::{About, Activity, Backend, Failure, Folders, Found, HOME, Io, Readiness, Spec},
+    backend::{
+        About, Activity, Backend, Failure, Folders, Found, HOME, Io, MadeFrom, Readiness, Spec,
+    },
     claude::{Claude, Source},
     docker::Docker,
     outside::Outside,
@@ -65,6 +68,9 @@ pub fn spec(image: &str) -> Spec {
         memory_mb: 128,
         network: PROXY,
         daemon: false,
+        root: false,
+        root_anyway: false,
+        made_from: MadeFrom::Image,
     }
 }
 
@@ -115,7 +121,8 @@ impl TestDocker {
     /// Runs a command in a sandbox, the way an attacker inside it could.
     pub async fn inside(&self, id: &str, script: &str) -> String {
         let output = Command::new("docker")
-            .args(["exec", &format!("swarm-{id}"), "sh", "-c", script])
+            .args(["exec", "-w", "/workspace"])
+            .args([&format!("swarm-{id}"), "sh", "-c", script])
             .output()
             .await
             .unwrap();
@@ -346,8 +353,8 @@ pub struct TestSandboxes {
 
 /// Cleans up in the end.
 enum Owner {
-    Docker(TestDocker),
-    Qemu(TestQemu),
+    Docker(Box<TestDocker>),
+    Qemu(Box<TestQemu>),
     Accounts(Box<TestAccounts>),
 }
 
@@ -375,7 +382,7 @@ impl TestSandboxes {
                 name: "qemu",
                 image: image::NAME,
                 backend: Arc::new(backend),
-                owner: Owner::Qemu(qemu),
+                owner: Owner::Qemu(Box::new(qemu)),
             }
         } else {
             let docker = TestDocker::new();
@@ -383,7 +390,7 @@ impl TestSandboxes {
                 name: "docker",
                 image: IMAGE,
                 backend: Arc::new(Docker::new(&docker.host, helpers())),
-                owner: Owner::Docker(docker),
+                owner: Owner::Docker(Box::new(docker)),
             }
         }
     }
@@ -503,6 +510,17 @@ impl Helper {
         Self::finish(self.0.open().await.unwrap(), script).await
     }
 
+    /// Like [`Self::shell`], as an agent or a person runs it.
+    pub async fn shell_for_people(&self, script: &str) -> (String, String, i32) {
+        let mut stream = self.0.open().await.unwrap();
+        let run = Run {
+            finds_own_programs: true,
+            ..run_shell(script)
+        };
+        send(&mut stream, helper_request::Body::Run(run)).await;
+        Self::rest(stream).await
+    }
+
     /// Like [`Self::shell`], for a script that uses up all memory.
     pub async fn use_up_memory(&self, script: &str) -> (String, String, i32) {
         Self::rest_within(self.start(script).await, OUT_OF_MEMORY_TIMEOUT).await
@@ -550,10 +568,14 @@ async fn send(stream: &mut Stream, request: helper_request::Body) {
 }
 
 fn shell(script: &str) -> helper_request::Body {
-    helper_request::Body::Run(Run {
+    helper_request::Body::Run(run_shell(script))
+}
+
+fn run_shell(script: &str) -> Run {
+    Run {
         command: ["sh", "-c", script].map(String::from).into(),
         ..Default::default()
-    })
+    }
 }
 
 /// Returns nothing if the stream was cut off.

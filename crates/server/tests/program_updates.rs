@@ -232,7 +232,7 @@ impl Home {
         program
     }
 
-    /// The worker of this version and its image with tools. Returns their lines.
+    /// The worker of this version. Returns its line.
     fn build_host(&self, version: &str) -> String {
         let home = &self.installation;
         let name = format!("stand-in/files/v{version}/oc-swarm-worker-linux-amd64.tar.gz");
@@ -248,14 +248,7 @@ impl Home {
             .status();
         assert!(packed.unwrap().success());
         let (sum, size) = checksum(&home.path(&name));
-        let tools = commit(version) + &"0".repeat(24);
-        home.write(
-            &format!("stand-in/registry/tools@sha256:{tools}"),
-            &format!("tools\n{version}\n{}\n", commit(version)),
-        );
-        format!(
-            "download worker amd64 sha256:{sum} {size}\ndownload tools amd64 sha256:{tools} 1500000\n"
-        )
+        format!("download worker amd64 sha256:{sum} {size}\n")
     }
 
     /// Has systemd, sudo and what else a host needs, as far as the scripts use them.
@@ -900,6 +893,9 @@ Bringing the server to version 0.1.0-beta.2, after a backup.
 Downloading the server, version 0.1.0-beta.2. That is up to some MB.
 (backup)
 
+Phones can't connect, because only this computer can open the server. If that should stay so, this turns them off: \
+oc-swarm settings SWARM_PHONES=off && oc-swarm server
+
 The server has version 0.1.0-beta.2 now.
 The upgrade is done. This computer is also a host, which comes next. After that, run oc-swarm update on each of your
 other hosts. Until then, their page says which ones wait.
@@ -913,10 +909,6 @@ The one that runs goes on meanwhile.
 Installing the worker, which needs root's rights.
 
 This host is online. The worker starts with the computer.
-
-Downloading the image swarm-tools for sandboxes, version 0.1.0-beta.2. That is up to some MB.
-New sandboxes get these tools. Those that are here already keep theirs.
-Sandboxes here still use older tools, so that image stays too. An update removes it once nothing uses it.
 
 The worker has version 0.1.0-beta.2.
 Done. To update it later: oc-swarm update";

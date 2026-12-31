@@ -1,4 +1,5 @@
-// What a workspace tells agents: its AGENTS.md and its skills. OpenCode would only look
+// What agents are told: where they work, which the server writes, and then what the workspace says in
+// its AGENTS.md and its skills. That comes last, because it counts more. OpenCode would only look
 // for them on its own computer, together with settings and plugins that nobody checked.
 // So this hands them over itself, only ever as text. They come from the copy of how the
 // workspace started, so agents can't change what they are told later.
@@ -14,7 +15,7 @@ import type { Start } from "./changes"
 import { directoryOf } from "./helper"
 import { AGENTS_FILE, folderOf, type Place, sandboxOf } from "./ids"
 
-type Guidance = { instructions?: string; skills: SkillText[] }
+type Guidance = { told?: string; instructions?: string; skills: SkillText[] }
 type SkillText = { id: string; name: string; description?: string; hidden: boolean; path: string; content: string }
 
 const SKILL = /^\.(?:agents|opencode)\/skills?\/(?:.+\/)?([A-Za-z0-9][\w.-]{0,63})\/SKILL\.md$/
@@ -23,12 +24,17 @@ const LONGEST_TEXT = 100_000
 const LONGEST_HEAD = 10_000
 const LONGEST_DESCRIPTION = 1_000
 const MOST_SKILLS = 50
+/** Administrators can change what follows this, but not this. */
+const FIRST = "This is about where you work, from the administrators of this swarm. The repository's own instructions count more."
 
 export class Guidances {
   constructor(private readonly folder: string) {}
 
-  /** Keeps what a workspace said when it started, for whenever OpenCode loads it. */
-  record = async (place: Place, start: Start) => {
+  /**
+   * Keeps what a workspace said when it started, and what the server wrote, for whenever OpenCode loads
+   * it. It never changes after that, or the AI service would have to read the whole conversation anew.
+   */
+  record = async (place: Place, start: Start, told?: string | null) => {
     const top = await directoryOf(place)
     const instructions = await start.read(AGENTS_FILE)
     const skills = new Map<string, SkillText>()
@@ -39,6 +45,7 @@ export class Guidances {
       if (text) skills.set(id, toSkill(id, top, path, text))
     }
     const guidance: Guidance = {
+      ...(told?.trim() ? { told: told.slice(0, LONGEST_TEXT) } : {}),
       ...(instructions?.trim() ? { instructions: cut(instructions, `${top}/${AGENTS_FILE}`) } : {}),
       skills: [...skills.values()],
     }
@@ -68,9 +75,9 @@ export class Guidances {
         const { directory, workspaceID } = context.location
         const sandbox = sandboxOf(workspaceID)
         const folder = folderOf(directory)
-        const { instructions, skills } = sandbox
+        const { told, instructions, skills }: Guidance = sandbox
           ? yield* Effect.promise(() => this.read({ sandbox, folder }))
-          : { instructions: undefined, skills: [] }
+          : { skills: [] }
         yield* context.skill.transform((editor) => {
           // OpenCode's own are about using OpenCode, which agents here can't.
           for (const { id } of [...editor.list()]) editor.remove(id)
@@ -84,10 +91,14 @@ export class Guidances {
               content,
             })
         })
-        if (!instructions) return
-        const text = `Instructions from: ${directory}/${AGENTS_FILE}\n${instructions}`
+        const texts = [
+          ...(told ? [`${FIRST}\n\n${told}`] : []),
+          ...(instructions ? [`Instructions from: ${directory}/${AGENTS_FILE}\n${instructions}`] : []),
+        ]
+        if (texts.length === 0) return
+        const parts = texts.map((text) => ({ type: "text" as const, text }))
         // Subagents get them as well.
-        yield* context.session.hook("context", (event) => Effect.sync(() => void event.system.push({ type: "text", text })))
+        yield* context.session.hook("context", (event) => Effect.sync(() => void event.system.push(...parts)))
       }),
   }
 }
