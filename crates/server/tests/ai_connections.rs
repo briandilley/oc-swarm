@@ -193,9 +193,11 @@ async fn the_server_needs_its_own_encryption_key() {
     database
         .run(
             "INSERT INTO git_connections
-                 (id, owner_id, provider, name, app, server, client_id, client_secret,
+                 (id, owner_id, provider, kind, name, app, server, client_id, client_secret,
                   personal)
-             SELECT gen_random_uuid(), id, 'github', 'GitHub', '', '', '', '', true FROM users",
+             SELECT gen_random_uuid(), id, 'github', 'app', 'GitHub', '', '', '', '', true FROM users;
+             INSERT INTO git_connections (id, owner_id, provider, kind, name, account, personal)
+             SELECT gen_random_uuid(), id, 'github', 'gh', 'GitHub', 'riley-example', true FROM users",
         )
         .await;
 
