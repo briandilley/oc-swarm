@@ -78,8 +78,8 @@ quick() {
   node docs/check.mjs
   # What people run with `curl | sh`, in the shells that they have, and the formula for Homebrew.
   try node --test site/tests/*.test.mjs
-  # A Mac becomes a host, with stand-ins for launchd, Docker and the worker.
-  if [ "$(uname)" = Darwin ]; then try ./deploy/tests/host-macos; fi
+  # A Mac becomes a host, with stand-ins for launchd, Docker and the worker. On Linux, also for some tools of macOS.
+  try ./deploy/tests/host-macos
   build_typescript
   packages plugin
   try npm --prefix plugin run check

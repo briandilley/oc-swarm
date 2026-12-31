@@ -184,8 +184,11 @@ So the checksum finds a damaged or changed download. It doesn't help against som
 
 `node --test site/tests/install.test.mjs` tries it against a stand-in for GitHub, also in Debian and Alpine if it runs on Linux with Docker. The
 sh of macOS is only on a Mac, so run it there too after a change.
-`./deploy/tests/host-macos` and `./deploy/tests/server-macos` need a Mac too. They try the scripts for a host and a server with the shell of macOS,
-without changing that Mac, and the quick check runs both.
+`./deploy/tests/host-macos` and `./deploy/tests/server-macos` try the scripts for a Mac as a host and a server, without changing the computer. The
+second one needs a Mac. The first also runs on Linux, but only a Mac has the shell that runs these scripts there. The quick check runs both, and on GitHub's
+Mac also `./deploy/tests/host-on-a-real-mac`, with the real launchd and sudo. That one changes the whole Mac, so don't run it on yours. **None
+of them shows what macOS asks about the local network.** Try that by hand in a virtual machine after a change to where the
+worker is, how it is signed or how it starts.
 
 ## Homebrew
 

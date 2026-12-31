@@ -40,6 +40,9 @@ jobs:
       - name: Install command and Homebrew
         if: ${{ !cancelled() }}
         run: node --test site/tests/*.test.mjs
+      - name: A Mac as a host, without a Mac
+        if: ${{ !cancelled() }}
+        run: ./deploy/tests/host-macos
       - name: Pages
         working-directory: web
         run: |
@@ -74,6 +77,11 @@ jobs:
           persist-credentials: false
       # With stand-ins for launchd, Docker and the worker.
       - run: ./deploy/tests/host-macos
+      # Here with the real launchd, sudo, codesign and folders. It says nothing about what macOS asks somebody at the screen.
+      - run: ./deploy/tests/host-on-a-real-mac
+        if: ${{ !cancelled() }}
+        env:
+          SWARM_THIS_MAC_IS_FOR_TESTS: "yes"
       # The same for the server. Only here does the shell of macOS run those scripts.
       - run: ./deploy/tests/server-macos
         if: ${{ !cancelled() }}

@@ -1,0 +1,123 @@
+#!/bin/sh
+# Makes this Mac a host, with the real sudo, launchd, codesign and folders of macOS. Only Docker, the server and the worker are
+# stand-ins, so this says nothing about whether macOS asks somebody about the local network. It installs a service for the whole
+# Mac and removes it again. So it is only for Macs that nobody needs, such as GitHub's, and needs sudo without a password:
+#   SWARM_THIS_MAC_IS_FOR_TESTS=yes ./deploy/tests/host-on-a-real-mac
+set -eu
+[ "$(uname -s)" = Darwin ] || { echo "This needs a Mac."; exit 1; }
+[ "${SWARM_THIS_MAC_IS_FOR_TESTS-}" = yes ] || { echo "This changes the whole Mac. See the first lines of this file."; exit 1; }
+lib=/usr/local/lib/swarm-worker state=/var/lib/swarm-worker unit=/Library/LaunchDaemons/swarm-worker.plist
+program=/Library/PrivilegedHelperTools/swarm-worker
+for one in "$lib" "$state" "$unit" "$program"; do
+  [ ! -e "$one" ] || { echo "This Mac has a host already: $one is there."; exit 1; }
+done
+sudo -n true || { echo "sudo needs a password here."; exit 1; }
+tests=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(mktemp -d)" && pwd -P) said=$here/said
+mkdir "$here/bin" "$here/images" "$here/containers" "$here/folder" "$here/worker"
+finish() {
+  code=$?
+  trap - EXIT
+  for one in swarm-worker swarm-worker-check; do sudo launchctl bootout system/$one 2>/dev/null || :; done
+  sudo rm -rf "$lib" "$state" "$unit" "$program" "$here" /var/run/swarm-worker-check.plist
+  exit $code
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+
+step() { echo "# $1"; }
+wrong() {
+  echo "WRONG: $1"
+  sed 's/^/  | /' "$said"
+  tail -n 20 $state/worker.log 2>/dev/null || :
+  exit 1
+}
+wait_for() { tries=0; until eval "$1"; do tries=$((tries + 1)); [ $tries -lt 60 ] || wrong "never: $1"; sleep 0.5; done; }
+says() { grep -qF -- "$1" "$said" || wrong "doesn't say: $1"; }
+
+# An address beside this Mac's own, which nobody has to have.
+own=$(ipconfig getifaddr "$(route -n get default | sed -n 's/^ *interface: //p')")
+last=${own##*.}
+server=https://${own%.*}.$((last % 250 + 1)):8080
+cp "$tests/docker" "$here/bin/"
+echo "unix://$here/docker.sock" > "$here/context"
+printf '#!/bin/sh\ncase "$*" in *%s/*api/status*) exit 0 ;; esac; exec /usr/bin/curl "$@"\n' "$server" > "$here/bin/curl"
+chmod +x "$here/bin/curl"
+
+version() {
+  folder=$here/versions/$1 packed=$here/release/v$1/oc-swarm-worker-macos-arm64.tar.gz
+  mkdir -p "$folder/crates/worker/launchd" "${packed%/*}"
+  cp -R "$tests/.." "$folder/deploy"
+  cp "$tests/../../crates/worker/launchd/swarm-worker.plist" "$folder/crates/worker/launchd/"
+  cp "$folder/crates/worker/launchd/swarm-worker.plist" "$here/worker/"
+  cc -DVERSION="\"$1\"" -DHOW="\"$2\"" -DHERE="\"$here\"" -DPROGRAM="\"$program\"" -DSTATE="\"$state\"" "$tests/worker.c" -o "$here/worker/swarm-worker"
+  codesign --force --sign - --identifier swarm-worker "$here/worker/swarm-worker" 2>/dev/null
+  (cd "$here/worker" && COPYFILE_DISABLE=1 tar -czf "$packed" ./*)
+  printf 'version %s\ncommit 0123\ndownload macworker arm64 sha256:%s %s\n' "$1" "$(shasum -a 256 < "$packed" | cut -d ' ' -f 1)" \
+    "$(wc -c < "$packed" | tr -d ' ')" > "$folder/deploy/release.txt"
+  now=$1
+}
+host() {
+  env PATH="$here/bin:$PATH" SWARM_FOLDER="$here/folder" SWARM_FILES_FROM="file://$here/release" SWARM_PROGRAM="$here/none" \
+    "$here/versions/$now/deploy/host" "$@" > "$said" 2>&1
+}
+check_runs() { launchctl print system/swarm-worker-check > /dev/null 2>&1; }
+nothing_left() { ! check_runs && [ ! -e /var/run/swarm-worker-check.plist ] && [ ! -e $program.new ]; }
+# What runs, and as whom.
+is_at() {
+  process=$(launchctl print system/swarm-worker | sed -n 's/^	pid = //p')
+  [ -n "$process" ] || wrong "no worker runs"
+  [ "$(ps -o user= -p "$process" | tr -d ' ')" = "$(id -un)" ] || wrong "it runs as somebody else"
+  lsof -a -p "$process" -d txt -Fn | grep -qx "n$program" || wrong "it runs from somewhere else"
+  [ "$($program --version)" = "swarm-worker $1" ] || wrong "another version runs"
+  codesign --verify --strict $program && codesign -dv $program 2>&1 | grep -qx Identifier=swarm-worker || wrong "its signature is wrong"
+  [ -z "$(find /Library /Library/PrivilegedHelperTools $program -maxdepth 0 \( ! -user root -o -perm -020 -o -perm -002 \))" ] ||
+    wrong "others can change it"
+  nothing_left || wrong "something of the check is left"
+}
+
+version 1.2.3 good
+step "the check goes away with whoever waits, also with Ctrl+C and a terminal that closes"
+touch "$here/asks"
+echo right > "$here/code"
+for how in key closed killed; do
+  # A terminal of its own, as somebody has it.
+  /usr/bin/expect -c "set timeout 60
+    spawn env PATH=$here/bin:$PATH SWARM_FOLDER=$here/folder SWARM_FILES_FROM=file://$here/release SWARM_PROGRAM=$here/none \
+      $here/versions/1.2.3/deploy/host $server
+    expect Code
+    send right\\r
+    expect {Click \"Allow\"} {} timeout {exit 9}
+    exec touch $here/waits
+    if {\"$how\" == \"key\"} {send \\003; expect eof}
+    if {\"$how\" == \"closed\"} {close}
+    if {\"$how\" == \"killed\"} {exec pkill -9 -f {^/bin/sh .*versions/1.2.3/deploy/host}; expect eof}" > "$said" 2>&1 || :
+  [ -e "$here/waits" ] || wrong "it never waited"
+  rm "$here/waits"
+  wait_for nothing_left
+  [ ! -e "$unit" ] && [ ! -e "$state/key" ] || wrong "something else was changed"
+  # As the program does. The next one could only take the lock over once the shell is gone.
+  wait_for '! pgrep -f "^/bin/sh .*versions/1.2.3/deploy/host" > /dev/null'
+done
+
+step "a new host, once somebody allowed it"
+(wait_for 'grep -q Click "$said"'; touch "$here/allowed") &
+host $server < "$here/code" || wrong "it failed"
+says "This host is online."
+is_at 1.2.3
+
+step "an update without a question, and one that goes back"
+version 1.2.4 good
+host < /dev/null || wrong "it failed"
+! grep -q Allow "$said" || wrong "it asks again"
+is_at 1.2.4
+version 1.2.5 broken
+! host < /dev/null || wrong "a broken one worked"
+says "The worker from before runs again, and this host is online."
+is_at 1.2.4
+
+step "removal"
+version 1.2.4 good
+echo remove | host --remove || wrong "it failed"
+[ ! -e $program ] && [ ! -e "$unit" ] && [ ! -e $lib ] && ! launchctl print system/swarm-worker > /dev/null 2>&1 || wrong "something is still there"
+echo "All of it works."
