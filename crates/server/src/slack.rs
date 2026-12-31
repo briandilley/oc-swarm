@@ -2,6 +2,7 @@
 //! anyone else. A thread is one of its sessions, and belongs to everyone in the thread's channel.
 
 pub mod client;
+pub mod code;
 mod messages;
 pub mod questions;
 mod socket;
@@ -22,6 +23,7 @@ use uuid::Uuid;
 use crate::{
     access::{Access, Holder},
     audit::{Action, Entry, sentences},
+    git::GitConnections,
     hosts::{Hosts, Machine, NetworkKind, Saved, deleted_sandboxes},
     identity::SignedIn,
     limits::Share,
@@ -29,6 +31,7 @@ use crate::{
     vault::{Secret, Vault},
 };
 use client::{Failure, Slack};
+use code::Code;
 use questions::Rules;
 
 /// Nobody else can have it, because names of people have no spaces.
@@ -52,7 +55,10 @@ pub struct Parts {
     vault: Arc<Vault>,
     access: Access,
     sessions: Sessions,
+    git: GitConnections,
     slack: Slack,
+    /// At GitHub, for the bot.
+    logins: Mutex<code::Logins>,
     state: Mutex<State>,
     /// Says when an administrator connected, changed or removed the bot.
     changed: watched::Sender<()>,
@@ -124,6 +130,10 @@ pub struct Shown {
     #[sqlx(flatten)]
     #[serde(flatten)]
     rules: Rules,
+    /// What it may do in repositories.
+    code: Code,
+    #[sqlx(skip)]
+    github: Option<code::App>,
     #[sqlx(skip)]
     state: State,
     #[sqlx(skip)]
@@ -137,6 +147,8 @@ pub struct Shown {
 pub struct ChannelOn {
     id: String,
     name: String,
+    #[sqlx(skip)]
+    repositories: Vec<code::Chosen>,
 }
 
 /// One that the bot is in, to choose from.
@@ -188,13 +200,16 @@ impl SlackBot {
         vault: Arc<Vault>,
         access: Access,
         sessions: Sessions,
+        git: GitConnections,
     ) -> anyhow::Result<Self> {
         Ok(Self(Arc::new(Parts {
             pool,
             vault,
             access,
             sessions,
+            git,
             slack: Slack::new()?,
+            logins: Mutex::default(),
             state: Mutex::default(),
             changed: watched::Sender::new(()),
             arrived: Notify::new(),
@@ -266,10 +281,10 @@ impl SlackBot {
         Ok(id.map(works_as))
     }
 
-    pub async fn show(&self) -> sqlx::Result<Option<Shown>> {
+    pub async fn show(&self) -> anyhow::Result<Option<Shown>> {
         let shown: Option<Shown> = sqlx::query_as(
             "SELECT user_id, team_name, machine_id, ai_connection_id, model,
-                 commands, allowed_commands, work_for, allow_for,
+                 commands, allowed_commands, work_for, allow_for, code,
                  app_token IS NOT NULL AND bot_token IS NOT NULL AS has_tokens
              FROM slack_bot",
         )
@@ -281,6 +296,13 @@ impl SlackBot {
         shown.channels = sqlx::query_as("SELECT id, name FROM slack_channels ORDER BY name, id")
             .fetch_all(&self.pool)
             .await?;
+        for one in self.chosen().await? {
+            let mut channels = shown.channels.iter_mut();
+            if let Some(channel) = channels.find(|channel| channel.id == one.channel) {
+                channel.repositories.push(one);
+            }
+        }
+        shown.github = self.show_github().await?;
         shown.state = {
             let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.clone()
@@ -470,6 +492,7 @@ impl SlackBot {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.forget_logins();
         self.changed.send_replace(());
         self.hosts().sync_all();
         if let Some(bot) = bot {

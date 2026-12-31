@@ -3,6 +3,8 @@
 //! Older ones have a GitHub App of their own, which belongs to that person. Those also get their
 //! logins here. For all others, [`crate::gh`] does that.
 
+pub mod bot;
+
 use std::{fmt::Write, time::Duration};
 
 use axum::body::Bytes;

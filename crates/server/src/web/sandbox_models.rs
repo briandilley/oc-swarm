@@ -1,14 +1,15 @@
-//! Where programs in sandboxes use shared models, with the plain protocol of each. They need no
+//! Where programs in sandboxes use shared models, with the plain protocol of each. For the bot in Slack,
+//! `git` uses the same address. They need no
 //! key: the worker says which sandbox asks, and its owner's models are the ones that count.
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, get, post},
+    routing::{MethodRouter, any, get, post},
 };
 use futures_util::StreamExt;
 use hyper::server::conn::http1;
@@ -43,6 +44,7 @@ use crate::{
     model_use::{self, By, NOT_RUNNING, Part, Parts, Through},
     models::{Models, UsableModel},
     sandboxes::Sandboxes,
+    slack::SlackBot,
 };
 
 /// How long a program may take to say what it wants.
@@ -60,32 +62,21 @@ const OTHER_NAME: &str =
     "Shared models have no other name in here than localhost, 127.0.0.1 or [::1].";
 
 #[derive(Clone)]
-struct From {
-    models: Models,
-    sandboxes: Sandboxes,
-    sandbox: Uuid,
-    host: Uuid,
+pub struct From {
+    pub models: Models,
+    pub sandboxes: Sandboxes,
+    pub slack: SlackBot,
+    pub sandbox: Uuid,
+    pub host: Uuid,
 }
 
 /// Answers one request that a program in a sandbox sent through its worker.
-pub async fn serve(
-    models: Models,
-    sandboxes: Sandboxes,
-    git: GitConnections,
-    host: Uuid,
-    sandbox: Uuid,
-    stream: Stream,
-    says_what_moves: bool,
-) {
-    let from = From {
-        models,
-        sandboxes,
-        sandbox,
-        host,
-    };
+pub async fn serve(from: From, connections: GitConnections, stream: Stream, says_what_moves: bool) {
+    let sandbox = from.sandbox;
     let lists = Router::new()
         .route("/v1/models", get(list))
-        .route("/api/tags", get(list_for_ollama));
+        .route("/api/tags", get(list_for_ollama))
+        .route("/git/{owner}/{name}/{*action}", any(git));
     let router = Protocol::ALL.into_iter().fold(lists, |router, protocol| {
         router.route(protocol.path(), asks(protocol))
     });
@@ -94,7 +85,7 @@ pub async fn serve(
         .fallback(nothing)
         .method_not_allowed_fallback(nothing)
         .with_state(from)
-        .merge(clones::router(git, sandbox))
+        .merge(clones::router(connections, sandbox))
         .layer(middleware::from_fn(guard));
     answer_one(router, stream, says_what_moves).await;
 }
@@ -195,6 +186,19 @@ fn from_elsewhere(headers: &HeaderMap) -> Option<&'static str> {
     // A site can also give its own name this address. For the browser, its page then asks its own
     // site, and only this header still has the name.
     (!all(header::HOST, &to_here)).then_some(OTHER_NAME)
+}
+
+/// For repositories that a thread in Slack has opened.
+async fn git(
+    State(from): State<From>,
+    Path((owner, name, action)): Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let repository = format!("{owner}/{name}");
+    let answer = from
+        .slack
+        .answer_git(from.host, from.sandbox, &repository, &action, request);
+    answer.await
 }
 
 fn asks(protocol: Protocol) -> MethodRouter<From> {

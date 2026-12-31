@@ -152,18 +152,18 @@ async fn begin(
 }
 
 /// Where someone has our page open.
-fn origin(headers: &HeaderMap) -> Option<&str> {
+pub fn origin(headers: &HeaderMap) -> Option<&str> {
     let origin = headers.get(header::ORIGIN)?;
     Some(origin.to_str().unwrap_or_default())
 }
 
 /// Without a code, the person changed their mind at GitHub.
 #[derive(Deserialize)]
-struct Returned {
+pub struct Returned {
     #[serde(default)]
-    state: String,
+    pub state: String,
     #[serde(default)]
-    code: String,
+    pub code: String,
 }
 
 async fn created(
@@ -224,13 +224,17 @@ fn failed(error: &anyhow::Error) -> Redirect {
 
 /// The page explains it.
 fn back(trouble: Trouble) -> Redirect {
+    back_to(PAGE, trouble)
+}
+
+pub fn back_to(page: &str, trouble: Trouble) -> Redirect {
     let trouble = match trouble {
         Trouble::Expired => "expired",
         Trouble::Refused => "refused",
         Trouble::Unclear => "unclear",
         Trouble::AlreadyConnected => "connected",
     };
-    Redirect::to(&format!("{PAGE}?problem={trouble}"))
+    Redirect::to(&format!("{page}?problem={trouble}"))
 }
 
 #[derive(Serialize)]

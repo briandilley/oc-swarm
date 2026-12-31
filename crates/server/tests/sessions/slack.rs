@@ -11,14 +11,14 @@ use super::{
     *,
 };
 
-const BOT: &str = "/slack-bot";
+pub(super) const BOT: &str = "/slack-bot";
 const DONE: &str = "Done.";
 /// Docker can't keep sandboxes apart with it everywhere, and nothing starts there anyway.
 const NORMAL: &str = "UPDATE machines SET network = 'normal'";
 
-struct Bot {
-    place: Place,
-    slack: Slack,
+pub(super) struct Bot {
+    pub(super) place: Place,
+    pub(super) slack: Slack,
 }
 
 impl Bot {
@@ -31,7 +31,7 @@ impl Bot {
         bot
     }
 
-    async fn unconnected(server: &[(&str, &str)]) -> Self {
+    pub(super) async fn unconnected(server: &[(&str, &str)]) -> Self {
         let slack = Slack::start().await;
         let address = slack.address.clone();
         let server = [&[(slack::SETTING, &*address)], server].concat();
@@ -40,17 +40,17 @@ impl Bot {
         Self { place, slack }
     }
 
-    fn alex(&self) -> &Browser {
+    pub(super) fn alex(&self) -> &Browser {
         &self.place.home.alex
     }
 
-    async fn connect(&self) {
+    pub(super) async fn connect(&self) {
         let tokens = json!({ "appToken": APP_TOKEN, "botToken": BOT_TOKEN });
         done(self.alex().post(BOT, tokens).await).await;
         self.slack.wait_until_connected(1).await;
     }
 
-    async fn choose(&self) {
+    pub(super) async fn choose(&self) {
         let machine = json!({ "machineId": id(&self.place.home.machine) });
         done(self.put("machine", machine).await).await;
         self.choose_model("test-model").await;
@@ -71,18 +71,18 @@ impl Bot {
         done(self.put("model", chosen).await).await;
     }
 
-    async fn put(&self, what: &str, body: Value) -> reqwest::Response {
+    pub(super) async fn put(&self, what: &str, body: Value) -> reqwest::Response {
         let path = format!("{BOT}/{what}");
         self.alex().send(Method::PUT, &path, body).await
     }
 
-    async fn turn_on(&self, channel: &str) {
+    pub(super) async fn turn_on(&self, channel: &str) {
         let path = format!("{BOT}/channels/{channel}");
         done(self.alex().put(&path).await).await;
     }
 
     /// Riley mentions the bot in a new thread.
-    fn asks(&self, text: &str) -> String {
+    pub(super) fn asks(&self, text: &str) -> String {
         self.slack
             .write(RILEY, GENERAL, None, &format!("<@UBOT> {text}"))
     }
@@ -91,7 +91,7 @@ impl Bot {
         self.slack.wait_for_state(GENERAL, thread, DONE).await;
     }
 
-    async fn answers(&self, thread: &str, count: usize) -> Vec<String> {
+    pub(super) async fn answers(&self, thread: &str, count: usize) -> Vec<String> {
         self.slack
             .wait_for("an answer", |slack| {
                 let all = slack.answers(GENERAL, thread);

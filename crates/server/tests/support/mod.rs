@@ -24,6 +24,7 @@ pub mod provider;
 pub mod registry;
 pub mod second;
 pub mod slack;
+pub mod slack_github;
 pub mod terminals;
 pub mod worker;
 

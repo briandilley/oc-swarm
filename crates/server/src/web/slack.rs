@@ -2,21 +2,24 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
-    http::StatusCode,
-    routing::{delete, get, put},
+    extract::{Path, Query, State, rejection::QueryRejection},
+    http::{HeaderMap, StatusCode},
+    response::Redirect,
+    routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    App, Problem, ai,
+    App, Problem, ai, git,
     request::{Administrator, Body, Ids},
 };
 use crate::{
     agent_models::Offered,
     ai::{AiConnection, AiConnections},
+    git::{GitConnections, Trouble},
+    github::Form,
     identity::SignedIn,
     models::Models,
     plans::Plans,
@@ -24,8 +27,10 @@ use crate::{
     sessions::Sessions,
     slack::{
         ChannelToChoose, MachineToChoose, Shown, SlackBot, Tokens,
+        code::{Code, Reach},
         questions::{Commands, PersonToChoose},
     },
+    token::Token,
     vault::Secret,
 };
 
@@ -43,6 +48,16 @@ pub fn router() -> Router<App> {
         .route("/slack-bot/model", put(choose_model))
         .route("/slack-bot/commands", put(choose_commands))
         .route("/slack-bot/people", get(people).put(choose_people))
+        .route("/slack-bot/code", put(choose_code))
+        .route(
+            "/slack-bot/github",
+            post(begin_github).delete(disconnect_github),
+        )
+        .route("/slack-bot/github/repositories", get(repositories))
+        .route(
+            "/slack-bot/channels/{channel}/repositories",
+            put(choose_repositories),
+        )
         .route("/slack-bot/ai-connections", get(connections).post(add))
         .route("/slack-bot/ai-connections/{id}", delete(disconnect))
         .route("/slack-bot/ai-connections/{id}/models", get(models))
@@ -51,6 +66,11 @@ pub fn router() -> Router<App> {
             "/slack-bot/channels/{channel}",
             put(turn_on).delete(turn_off),
         )
+}
+
+/// Where GitHub sends administrators back to. Like the ways back in `git.rs`.
+pub fn returning() -> Router<App> {
+    Router::new().route("/slack-bot/created", get(created))
 }
 
 /// What to give Slack to create the app. The bot only hears channels that it is invited to.
@@ -213,6 +233,95 @@ async fn choose_people(
 ) -> Result<StatusCode, Problem> {
     let saved = slack.choose_people(&by, chosen.work_for, chosen.allow_for);
     saved.await?.or_problem("bot", "")
+}
+
+#[derive(Deserialize)]
+struct NewApp {
+    /// Empty for the administrator's own account.
+    #[serde(default)]
+    organization: String,
+}
+
+/// Returns the form that the page sends to GitHub.
+async fn begin_github(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    headers: HeaderMap,
+    Body(new): Body<NewApp>,
+) -> Result<Json<Form>, Problem> {
+    let organization = Some(new.organization.trim()).filter(|name| !name.is_empty());
+    let form = slack.begin_github(&by, git::origin(&headers), organization);
+    Ok(Json(form.await??))
+}
+
+async fn created(
+    State(slack): State<SlackBot>,
+    State(connections): State<GitConnections>,
+    by: Result<Administrator, Problem>,
+    returned: Result<Query<git::Returned>, QueryRejection>,
+) -> Redirect {
+    let back = |trouble| git::back_to("/slack-bot", trouble);
+    // Has to come before anything uses the code.
+    if !matches!(connections.is_closed().await, Ok(false)) {
+        return back(Trouble::Unclear);
+    }
+    let (Ok(Administrator(by)), Ok(Query(returned))) = (by, returned) else {
+        return back(Trouble::Expired);
+    };
+    let state = Token::received(&returned.state);
+    match slack.created_github(by, state, returned.code).await {
+        Ok(Ok(next)) => Redirect::to(next.as_str()),
+        Ok(Err(trouble)) => back(trouble),
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::error!(error, "can't connect GitHub for the bot in Slack");
+            back(Trouble::Unclear)
+        }
+    }
+}
+
+async fn disconnect_github(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+) -> Result<StatusCode, Problem> {
+    slack.disconnect_github(&by).await?.or_problem("app", "")
+}
+
+async fn repositories(
+    State(slack): State<SlackBot>,
+    Administrator(_): Administrator,
+) -> Result<Json<Reach>, Problem> {
+    let reach = slack.reach().await?;
+    Ok(Json(reach.map_err(Problem::conflict)?))
+}
+
+#[derive(Deserialize)]
+struct ChosenRepositories {
+    repositories: Vec<i64>,
+}
+
+async fn choose_repositories(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Path(channel): Path<String>,
+    Body(chosen): Body<ChosenRepositories>,
+) -> Result<StatusCode, Problem> {
+    let saved = slack.choose_repositories(&by, &channel, &chosen.repositories);
+    saved.await?.or_problem("channel", "")
+}
+
+#[derive(Deserialize)]
+struct ChosenCode {
+    code: Code,
+}
+
+async fn choose_code(
+    State(slack): State<SlackBot>,
+    Administrator(by): Administrator,
+    Body(chosen): Body<ChosenCode>,
+) -> Result<StatusCode, Problem> {
+    let saved = slack.choose_code(&by, chosen.code).await?;
+    saved.or_problem("bot", "")
 }
 
 /// Its AI connections are its own, and administrators look after them.

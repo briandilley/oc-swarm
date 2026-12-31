@@ -64,6 +64,15 @@ impl GitHost {
         Self::named(name, "127.0.0.1", Some(accepts)).await
     }
 
+    /// Answers without a name of its own, for whoever has an address already.
+    pub async fn part(accepts: Accepts) -> (Self, Router) {
+        let host = Self::named(NAME, "127.0.0.1", Some(accepts)).await;
+        let router = Router::new()
+            .fallback(answer)
+            .with_state(host.shared.clone());
+        (host, router)
+    }
+
     async fn named(name: &str, address: &str, accepts: Option<Accepts>) -> Self {
         make_image("git", IMAGE).await;
         let shared = Shared {

@@ -307,6 +307,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let app = web::router(database.clone(), identity, hosts, parts, vault, address)?;
     let (delegations, asked_by_agents) = (app.delegations, app.asked_by_agents);
+    let asked_in_slack = app.asked_in_slack;
     let phones = app.phones;
     let long_work = app.long_work;
     let finish_gh = gh.clone();
@@ -332,6 +333,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(slack.clone().handle_always());
         tokio::spawn(slack.clone().show_always());
         tokio::spawn(slack.clone().allow_always());
+        tokio::spawn(slack.clone().answer_agents(asked_in_slack));
         tokio::spawn(slack.watch_always());
         phones.map(tokio::spawn);
         for_phones.map(tokio::spawn);
