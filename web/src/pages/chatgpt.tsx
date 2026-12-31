@@ -40,8 +40,9 @@ function OnComputer({ step }: { step: Step<ChatgptPlan> }) {
     const question = `You signed in${as}. Is that the account that you use as ${step.login.name}?`
     return <IsItTheSame {...{ step, question }} answered={setAnswer} signedOut={() => setFinished(undefined)} />
   }
-  if (finished || (login?.signedIn && !login.signingOut)) {
-    const own = typeof answer === "object" ? answer.name : undefined
+  // The login isn't in this plan any more then, also if they only answered later.
+  const own = typeof answer === "object" ? answer.name : undefined
+  if (own || finished || (login?.signedIn && !login.signingOut)) {
     const text =
       finished && !own ? afterSignIn(finished.name, finished.result, where) : `Your agents on ${where} can use ${own ?? login?.name} now.`
     return (

@@ -1488,7 +1488,7 @@ test("Alex signs in to a Claude plan from OpenCode, on the page of that plan", a
   await terminal.shows("You are signed in to Your Claude plan")
   await terminal.enter()
   await terminal.shows("Sign out of Your Claude plan?")
-  await terminal.shows("Agents that use this plan stop")
+  await terminal.shows("Agents that use this plan on Linux containers and Not")
   await terminal.enter()
   await eventually("the first one is gone", async () => !(await plans()).length)
   await terminal.close()
