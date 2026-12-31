@@ -129,7 +129,7 @@ function Added({ code, username, certificate, again }: {
         text={`Go back to OpenCode Mobile. It continues by itself.${
           code.unencrypted
             ? ""
-            : " To hear when an agent asks something or is done, allow notifications when an Android phone asks. On an iPhone, tap the gear, then Notifications, and turn on Allow Notifications."
+            : " To hear when an agent asks something, is done or has worked for hours, allow notifications when an Android phone asks. On an iPhone, tap the gear, then Notifications, and turn on Allow Notifications."
         }`}
         again={again}
       />

@@ -269,7 +269,7 @@ function Shell({ user, version, children }: { user: NonNullable<Status["user"]>;
                 Tools you share
               </Menu.Item>
               <Menu.Item component={Link} to="/new-sessions" leftSection={<IconMessages size={16} />}>
-                How your new sessions work
+                How your sessions work
               </Menu.Item>
               <Menu.Item component={Link} to="/ways-to-sign-in" leftSection={<IconFingerprint size={16} />}>
                 How you sign in

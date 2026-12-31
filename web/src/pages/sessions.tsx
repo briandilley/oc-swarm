@@ -38,7 +38,7 @@ import {
   useChange,
 } from "../api"
 import { inLineAt, isTold, missed, type PromptFile, wordsOf } from "../../../plugin/src/conversation"
-import { inLine } from "../../../plugin/src/text"
+import { inLine, worked } from "../../../plugin/src/text"
 import { inWords, tokensOf } from "../../../plugin/src/used"
 import { type Question, useConversation } from "../conversation"
 import { filesPage } from "../files"
@@ -77,6 +77,17 @@ function WithoutAsking({ session }: { session: Session }) {
     !session.endedBecause && (
       <Badge variant="outline" color="yellow">
         Works without asking
+      </Badge>
+    )
+  )
+}
+
+/** Shows it in lists too, because nobody may look at that session. */
+function Worked({ session }: { session: Session }) {
+  return (
+    session.workedHours && (
+      <Badge variant="outline" color="blue">
+        Has {worked(session.workedHours)}
       </Badge>
     )
   )
@@ -178,6 +189,7 @@ export function Sessions() {
                     <Stack gap={4} align="flex-start">
                       <SessionState session={session} />
                       <WithoutAsking session={session} />
+                      <Worked session={session} />
                     </Stack>
                   </Table.Td>
                   <Table.Td>{session.machineName}</Table.Td>
@@ -1038,6 +1050,14 @@ function Composer({ session, busy, canStop }: { session: OpenSession; busy: bool
       }}
     >
       <FileList files={files} />
+      {session.workedHours && (
+        <Text size="sm" role="note" px="xs" pb={4}>
+          The agent has {worked(session.workedHours)} without you.{" "}
+          <Anchor component={Link} to="/new-sessions" size="sm">
+            Choose when you hear of that
+          </Anchor>
+        </Text>
+      )}
       <Group align="flex-end" gap="xs" wrap="nowrap">
         <AddFiles files={files} />
         <Textarea

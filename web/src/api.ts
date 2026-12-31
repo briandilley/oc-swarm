@@ -698,6 +698,8 @@ export type Session = {
   delegation: string | null
   /** Which commands still run in the background, in words. An agent that waits for them is "working". */
   background: string | null
+  /** For how many hours the agent had worked when its owner heard of that last. Only while it goes on. */
+  workedHours: number | null
   /** Whether its agents run everything by themselves, instead of asking first. */
   withoutAsking: boolean
   /** Why they ask, if their owner didn't choose that. */

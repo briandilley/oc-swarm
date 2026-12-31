@@ -158,7 +158,7 @@ function Phones() {
         {({ on }) => (
           <Setting
             title="Send notifications"
-            about="Phones then tell people when an agent asks something or is done, also while the app is closed. They go through a service of the app's maker, because only that reaches a closed app. It can't read them. It sees which phone gets one, when, and this server's internet address. Android phones hear of all sessions of their person unless they limit it, so for them it sees roughly when someone works. Even if this is off, a phone that allows notifications tells that service that it exists, but not where the swarm is. An iPhone then offers to install a plugin, which people can ignore."
+            about="Phones then tell people when an agent asks something, is done or has worked for hours, also while the app is closed. They go through a service of the app's maker, because only that reaches a closed app. It can't read them. It sees which phone gets one, when, and this server's internet address. Android phones hear of all sessions of their person unless they limit it, so for them it sees roughly when someone works. Even if this is off, a phone that allows notifications tells that service that it exists, but not where the swarm is. An iPhone then offers to install a plugin, which people can ignore."
           >
             <Switch
               aria-label="Send notifications"
