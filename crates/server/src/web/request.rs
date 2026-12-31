@@ -105,6 +105,10 @@ pub struct FromDevice;
 #[derive(Clone, Copy)]
 pub struct NeedsGitHub;
 
+/// The same for the names of all repositories that those accounts reach.
+#[derive(Clone, Copy)]
+pub struct NeedsRepositories;
+
 /// Marks the requests of the OpenCode that serves a person's phones. The server knows whose it is
 /// from the connection, so there is no token, and nothing in the request counts.
 #[derive(Clone, Copy)]
@@ -132,6 +136,10 @@ impl FromRequestParts<App> for SignedIn {
         let needs_github = parts.extensions.get::<NeedsGitHub>().is_some();
         if needs_github && !app.devices.may_use_github(&by).await? {
             return Err(Problem::APPROVE_FOR_GITHUB);
+        }
+        let needs_names = parts.extensions.get::<NeedsRepositories>().is_some();
+        if needs_names && !app.devices.may_list_repositories(&by).await? {
+            return Err(Problem::APPROVE_FOR_REPOSITORIES);
         }
         Ok(by)
     }

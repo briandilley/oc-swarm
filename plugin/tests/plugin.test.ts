@@ -90,7 +90,7 @@ async function connectAi(person: typeof alex, name: string) {
 let shared: Promise<string> | undefined
 const work = () => (shared ??= connectAi(alex, "Work"))
 
-async function signIn(terminal: Terminal, address = swarm.url, page = 10) {
+async function signIn(terminal: Terminal, address = swarm.url, page = 12) {
   await alex("POST", "/device-requests/answer", { code: await askForCode(terminal, address), approve: true, page })
   // By itself, without another command.
   await terminal.shows("Remote agents")
@@ -1530,7 +1530,7 @@ test("Alex connects accounts at GitHub, and says whose they are", async () => {
   await terminal.enter()
   const [, again] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4})/)
   await terminal.shows("/swarm-github shows the code again.")
-  await alex("POST", "/device-requests/answer", { code: again, approve: true, page: 10 })
+  await alex("POST", "/device-requests/answer", { code: again, approve: true, page: 12 })
   // It goes on where it was.
   await terminal.shows("read and change every repository of your account")
   await terminal.escape()

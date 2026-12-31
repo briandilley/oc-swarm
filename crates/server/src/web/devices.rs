@@ -54,9 +54,10 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// older server. 6 lets devices sign in to ChatGPT accounts. 7 lets them open ports of sandboxes.
 /// 8 added addresses of shared MCP servers. An older server would ask people without naming it.
 /// 9 lets them have agents work without asking, and see Claude plans, add them and sign out of them.
-/// 10 lets them connect accounts at GitHub.
+/// 10 lets them connect accounts at GitHub. 12 has the list of repositories and their branches, and takes the
+/// address of a repository in the body. No device speaks 11, which is only a version of the page where people approve them.
 /// It says nothing about what people approved a device for.
-const VERSION: u16 = 10;
+const VERSION: u16 = 12;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;

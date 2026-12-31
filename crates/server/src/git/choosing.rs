@@ -38,11 +38,13 @@ pub struct Found {
     pub private: bool,
     /// Its name now, which can be another one than someone asked for.
     pub name: String,
+    /// The branch that people get if they name none.
+    pub branch: Option<String>,
 }
 
 #[derive(Clone, sqlx::FromRow, Serialize)]
 pub struct Candidate {
-    id: Uuid,
+    pub(super) id: Uuid,
     pub account: String,
 }
 
@@ -69,13 +71,13 @@ pub(super) enum NoAnswer {
 }
 
 /// Which accounts may do the most with a repository.
-struct Best {
-    rights: Rights,
+pub(super) struct Best {
+    pub rights: Rights,
     private: bool,
     /// In the same order as before.
-    fits: Vec<Candidate>,
-    unclear: Vec<Candidate>,
-    signed_out: Vec<Uuid>,
+    pub fits: Vec<Candidate>,
+    pub unclear: Vec<Candidate>,
+    pub signed_out: Vec<Uuid>,
 }
 
 impl Choices {
@@ -93,17 +95,24 @@ impl GitConnections {
         address: &str,
         sandbox: Option<Uuid>,
     ) -> sqlx::Result<Option<Choices>> {
-        if let Some(sandbox) = sandbox {
-            let own = sqlx::query("SELECT 1 FROM sandboxes WHERE id = $1 AND owner_id = $2")
-                .bind(sandbox)
-                .bind(of.user_id);
-            if own.fetch_optional(&self.0.pool).await?.is_none() {
-                return Ok(None);
-            }
+        if !self.is_own(of, sandbox).await? {
+            return Ok(None);
         }
         self.choices_of(of.user_id, address, sandbox)
             .await
             .map(Some)
+    }
+
+    /// Whether this is one of the person's sandboxes, or none at all.
+    pub(super) async fn is_own(&self, of: &SignedIn, sandbox: Option<Uuid>) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT $1::uuid IS NULL
+                 OR EXISTS (SELECT 1 FROM sandboxes WHERE id = $1 AND owner_id = $2)",
+        )
+        .bind(sandbox)
+        .bind(of.user_id)
+        .fetch_one(&self.0.pool)
+        .await
     }
 
     pub(super) async fn choices_of(
@@ -244,7 +253,7 @@ impl GitConnections {
 }
 
 impl Inner {
-    async fn best(self: &Arc<Self>, all: Vec<Candidate>, name: &str) -> Best {
+    pub(super) async fn best(self: &Arc<Self>, all: Vec<Candidate>, name: &str) -> Best {
         let late = Instant::now() + LONGEST_LOOK;
         let look = all.into_iter().map(async |one| {
             // Each `git fetch` would ask GitHub again about the accounts that don't reach it.
@@ -352,7 +361,7 @@ pub(super) fn name_at(address: &str) -> Option<String> {
 }
 
 /// Only what can be the name of one goes into the address of a request.
-fn checked(name: &str) -> Option<String> {
+pub(super) fn checked(name: &str) -> Option<String> {
     let (owner, repository) = name.split_once('/')?;
     let is_name = |part: &str| {
         let fits = |one: u8| one.is_ascii_alphanumeric() || b"-_.".contains(&one);

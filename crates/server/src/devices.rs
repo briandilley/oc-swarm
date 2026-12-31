@@ -25,13 +25,16 @@ const MOST_WAITING: i64 = 1000;
 ///
 /// Everything until 8 came before there was a number. 9 lets a device change how new sessions work. 10 lets it
 /// connect and disconnect accounts at GitHub, and use them: in sandboxes that have their login, and for private
-/// repositories. 11 lets it use the sessions of its owner's bots.
-pub const PAGE: i32 = 11;
+/// repositories. 11 lets it use the sessions of its owner's bots. 12 lets it see the names of all repositories that
+/// those accounts reach, and their branches.
+pub const PAGE: i32 = 12;
 const PAGE_WITHOUT_NUMBER: i32 = 8;
 /// From this page on, a device can have all new sessions work without asking.
 const MAY_CHANGE_NEW_SESSIONS: i32 = 9;
 /// From this page on, a device can use its owner's accounts at GitHub.
 const MAY_USE_GITHUB: i32 = 10;
+/// From this page on, a device can list what those accounts reach.
+const MAY_LIST_REPOSITORIES: i32 = 12;
 /// Why someone can't work in a sandbox from there.
 pub const APPROVE_FOR_SANDBOX: &str = "This sandbox has your GitHub login, and you haven't allowed this device to use that yet. In \
      OpenCode, run /swarm-github, approve the device again, and then try again. If it doesn't know that command, update the \
@@ -267,6 +270,19 @@ impl Devices {
     /// The same as the function below.
     pub async fn may_use_github(&self, by: &SignedIn) -> sqlx::Result<bool> {
         may_use_github(&self.pool, by).await
+    }
+
+    /// Whether someone can see the names of all their repositories from there. Browsers always can, and phones never.
+    pub async fn may_list_repositories(&self, by: &SignedIn) -> sqlx::Result<bool> {
+        let may: Option<bool> = sqlx::query_scalar(
+            "SELECT NOT phone AND (device IS NULL OR coalesce(agreed_to >= $2, false))
+             FROM sign_ins WHERE id = $1",
+        )
+        .bind(by.id)
+        .bind(MAY_LIST_REPOSITORIES)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(may.unwrap_or(false))
     }
 
     /// Whether someone can use the programs in a sandbox from there. Some of them run whatever they are told.

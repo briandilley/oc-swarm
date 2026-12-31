@@ -168,6 +168,7 @@ impl Inner {
                     self.hosts.sync_all();
                     self.keeper.saved(id).await;
                     for old in added.replaced {
+                        self.lists.forget(old);
                         // Otherwise the server soon tries again.
                         let _ = self.end(old).await;
                     }

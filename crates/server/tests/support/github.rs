@@ -20,6 +20,7 @@ use base64::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 use url::Url;
 
@@ -78,6 +79,16 @@ struct Known {
     limited: HashSet<String>,
     /// Which repositories someone asked about.
     looked: Vec<String>,
+    /// How often someone asked for a list of all, or for its next page.
+    listed: usize,
+    /// Whether these lists have to wait.
+    lists_wait: watch::Sender<bool>,
+    /// Beside `main`.
+    branches: HashMap<String, Vec<String>>,
+    /// The usual branch, if it isn't `main`.
+    usual_branches: HashMap<String, String>,
+    /// Organizations that want people to sign in there first: their number, and the name if GitHub gives it.
+    refusing: Vec<(u64, Option<String>)>,
     /// From which branch, and with which title.
     pull_requests: Vec<(String, String)>,
     down: bool,
@@ -180,7 +191,9 @@ impl GitHub {
             .route("/api/applications/{client}/token/scoped", post(narrow))
             .route("/api/user", get(user))
             .route("/api/user/repos", get(all_repositories))
+            .route("/api/user/orgs", get(organizations))
             .route("/api/repos/{owner}/{name}", get(repository))
+            .route("/api/repos/{owner}/{name}/branches", get(branches))
             .route("/api/user/installations", get(installations))
             .route("/api/user/installations/7/repositories", get(repositories))
             .route("/login/oauth/access_token", post(login))
@@ -324,6 +337,34 @@ impl GitHub {
     /// Adds repositories that can only be listed.
     pub fn add_names(&self, names: impl Iterator<Item = String>) {
         self.shared.lock().repositories.extend(names);
+    }
+
+    pub fn add_branches(&self, repository: &str, names: impl Iterator<Item = String>) {
+        let mut known = self.shared.lock();
+        let branches = known.branches.entry(repository.into()).or_default();
+        branches.extend(names);
+    }
+
+    /// It doesn't get into the list of branches, as if there were too many before it.
+    pub fn set_usual_branch(&self, repository: &str, name: &str) {
+        let mut known = self.shared.lock();
+        known.usual_branches.insert(repository.into(), name.into());
+    }
+
+    /// Has these organizations want people to sign in there first.
+    pub fn refuse_for(&self, organizations: &[(u64, Option<&str>)]) {
+        let all = organizations.iter();
+        let all = all.map(|(id, name)| (*id, name.map(str::to_owned)));
+        self.shared.lock().refusing = all.collect();
+    }
+
+    pub fn listed(&self) -> usize {
+        self.shared.lock().listed
+    }
+
+    /// Lets no list of repositories through until this is undone.
+    pub fn hold_lists(&self, held: bool) {
+        self.shared.lock().lists_wait.send_replace(held);
     }
 
     pub fn set_down(&self, down: bool) {
@@ -527,6 +568,8 @@ async fn user(State(shared): State<Shared>, headers: HeaderMap) -> Result<String
     // Names of accounts can change, and their number can't.
     let id: i64 = match &*who {
         "riley-example" | "riley-renamed" => 583,
+        "riley-third" => 8,
+        "riley-fourth" => 9,
         _ => 7,
     };
     let name = if id == 583 { NAMES.1 } else { "Someone" };
@@ -552,7 +595,10 @@ async fn repository(
     let push = push.ok_or(StatusCode::NOT_FOUND)?;
     let private = !known.public.contains(&name);
     let permissions = json!({ "admin": false, "push": push, "pull": true });
-    let about = json!({ "full_name": name, "private": private, "permissions": permissions });
+    let usual = known.usual_branches.get(&name).map_or("main", |name| name);
+    let about = json!({
+        "full_name": name, "private": private, "permissions": permissions, "default_branch": usual
+    });
     Ok(Json(about).into_response())
 }
 
@@ -562,23 +608,94 @@ async fn all_repositories(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
+    let mut waits = {
+        let mut known = shared.lock();
+        known.listed += 1;
+        known.lists_wait.subscribe()
+    };
+    waits.wait_for(|waits| !waits).await.unwrap();
     let known = shared.lock();
-    may_ask(&known, &headers)?;
+    let who = may_ask(&known, &headers)?;
+    if known.limited.contains(&who) {
+        return Ok((StatusCode::FORBIDDEN, [("x-ratelimit-remaining", "0")]).into_response());
+    }
+    let reaches = |name: &&String| {
+        let rights = known.rights.get(&(who.clone(), (*name).clone()));
+        rights != Some(&None)
+    };
+    let all: Vec<_> = known.repositories.iter().filter(reaches).collect();
+    let about = |(number, name): (usize, &&String)| {
+        // The newest first.
+        let at = OffsetDateTime::from_unix_timestamp(1_790_000_000 - number as i64 * 60).unwrap();
+        json!({
+            "full_name": name, "private": !known.public.contains(*name), "default_branch": "main",
+            "pushed_at": at.format(&Rfc3339).unwrap()
+        })
+    };
+    let all: Vec<_> = all.iter().enumerate().map(about).collect();
+    let (mut headers, page) = page_of("user/repos", all, &query);
+    if !known.refusing.is_empty() {
+        let ids: Vec<_> = known
+            .refusing
+            .iter()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        let said = format!("partial-results; organizations={}", ids.join(","));
+        headers.insert("x-github-sso", said.parse().unwrap());
+    }
+    Ok((headers, page).into_response())
+}
+
+/// One page of a list, and where the others are.
+fn page_of(
+    path: &str,
+    all: Vec<Value>,
+    query: &HashMap<String, String>,
+) -> (HeaderMap, Json<Vec<Value>>) {
     let number = |name: &str| query[name].parse::<usize>().unwrap();
     let (page, size) = (number("page"), number("per_page"));
     assert!(size <= 100, "GitHub gives no more at once");
-    let all = known.repositories.iter().skip((page - 1) * size).take(size);
-    let all: Vec<_> = all
-        .map(|name| json!({ "full_name": name, "private": true }))
-        .collect();
-    let last = known.repositories.len().div_ceil(size);
-    let at = |page: usize| format!("<https://{API}/user/repos?per_page={size}&page={page}>");
+    let last = all.len().div_ceil(size);
+    let at = |page: usize| format!("<https://{API}/{path}?per_page={size}&page={page}>");
     let mut links = HeaderMap::new();
     if page < last {
         let link = format!("{}; rel=\"next\", {}; rel=\"last\"", at(page + 1), at(last));
         links.insert("link", link.parse().unwrap());
     }
-    Ok((links, Json(all)).into_response())
+    let some = all.into_iter().skip((page - 1) * size).take(size);
+    (links, Json(some.collect()))
+}
+
+async fn organizations(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Value>>, StatusCode> {
+    let known = shared.lock();
+    may_ask(&known, &headers)?;
+    let other = json!({ "id": 1, "login": "lets-everyone-in" });
+    let named = known.refusing.iter();
+    let named = named.filter_map(|(id, name)| Some(json!({ "id": id, "login": name.as_ref()? })));
+    Ok(Json([other].into_iter().chain(named).collect()))
+}
+
+async fn branches(
+    State(shared): State<Shared>,
+    Path((owner, name)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let known = shared.lock();
+    let who = may_ask(&known, &headers)?;
+    let name = format!("{owner}/{name}");
+    let hidden = known.rights.get(&(who, name.clone())) == Some(&None);
+    if hidden || !known.repositories.contains(&name) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let more = known.branches.get(&name).into_iter().flatten();
+    let all = std::iter::once("main").chain(more.map(String::as_str));
+    let all = all.map(|name| json!({ "name": name, "protected": false }));
+    let path = format!("repos/{name}/branches");
+    Ok(page_of(&path, all.collect(), &query).into_response())
 }
 
 type Refused = (StatusCode, Json<Value>);

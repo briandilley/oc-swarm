@@ -544,8 +544,8 @@ impl Work {
                  VALUES ('{session}', '{prompt}', '{word}', true);
              -- The server would soon change a session that could work without asking.
              UPDATE bots SET commands = 'always' WHERE id = '{bot}';
-             -- Their person has read that it can use these.
-             UPDATE sign_ins SET agreed_to = 11 WHERE device IS NOT NULL"
+             -- Their person has read that it can use these, and see the names of repositories.
+             UPDATE sign_ins SET agreed_to = 12 WHERE device IS NOT NULL"
         );
         place.home.database.run(&rows).await;
         self.ids.insert("botsession", session);

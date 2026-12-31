@@ -1702,6 +1702,24 @@ impl Hosts {
         Ok(settings.is_some_and(|settings| settings.allow(name)))
     }
 
+    /// The same for a machine that this person can use. Nothing if they can't.
+    pub async fn may_reach_from(
+        &self,
+        person: Uuid,
+        machine: Uuid,
+        name: &str,
+    ) -> sqlx::Result<Option<bool>> {
+        let settings: Option<NetworkSettings> = sqlx::query_as(
+            "SELECT m.network, public_internet, destinations
+             FROM machines m JOIN runners ON machine_id = m.id WHERE m.id = $1 AND user_id = $2",
+        )
+        .bind(machine)
+        .bind(person)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(settings.map(|settings| settings.allow(name)))
+    }
+
     /// Whether a person's agents there can write to others of their plan. Older daemons would offer
     /// that to all sessions.
     pub async fn knows_teams(&self, host: Uuid, person: Uuid) -> sqlx::Result<bool> {

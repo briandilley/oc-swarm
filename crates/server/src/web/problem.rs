@@ -36,6 +36,10 @@ impl Problem {
         StatusCode::FORBIDDEN,
         "Approve this device again to use your GitHub accounts here, or do this on the web page.",
     );
+    pub const APPROVE_FOR_REPOSITORIES: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        "Approve this device again to see your repositories here, or choose one on the web page.",
+    );
     /// Someone entered the swarm's own address as that of a model server.
     pub const IS_THE_SWARM: Self = Self::new(
         StatusCode::LOOP_DETECTED,

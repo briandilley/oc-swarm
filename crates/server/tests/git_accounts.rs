@@ -7,7 +7,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     accounts::{Accounts, until},
-    browser::{done, refused},
+    browser::{audit, done, refused},
     git::IMAGE,
     github::{self, GitHub},
     home::{Home, docker, id},
@@ -16,6 +16,9 @@ use tokio::time::{Duration, Instant, sleep, timeout};
 
 const LIST: &str = "/git-connections";
 const NEW: &str = "/git-connections/new";
+const ALL: &str = "/git-connections/repositories";
+const FOR: &str = "/git-connections/for";
+const BRANCHES: &str = "/git-connections/branches";
 const HIDDEN: &str = "hidden/fish";
 const FILL: &str = "printf 'protocol=https\\nhost=github.com\\n\\n' |
     GIT_TERMINAL_PROMPT=0 git credential fill 2>&1 || true";
@@ -498,4 +501,268 @@ async fn without_the_container_everything_else_works() {
     place.home.database.run(soon).await;
     place.home.restart_server().await;
     place.working(0).await;
+}
+
+/// What the list says about a repository.
+fn listed<'a>(list: &'a Value, name: &str) -> &'a Value {
+    let mut all = list["repositories"].as_array().unwrap().iter();
+    let found = all.find(|one| one["name"] == name);
+    found.unwrap_or_else(|| panic!("no {name} in {list}"))
+}
+
+#[tokio::test]
+async fn one_list_has_what_all_accounts_reach() {
+    let place = Place::new().await;
+    let Home { riley, alex, .. } = &place.home;
+    let (work, tree) = ("work/shop", "world/tree");
+    for name in [work, "both/lamp", tree] {
+        place.github.add(name, &[("a.txt", "a\n")]).await;
+    }
+    place.github.set_public(tree);
+    place.github.set_rights("riley-example", work, None);
+    place.github.set_rights("riley-work", HIDDEN, None);
+    assert_eq!(
+        riley.json(ALL).await,
+        json!({ "repositories": [], "accounts": [] })
+    );
+    let sandbox = place.personal().await;
+    let first = place.accounts.have(riley, "riley-example", true).await;
+    // Nobody has said yet whose this one is, so it doesn't count.
+    let second = place.connect("riley-work").await;
+    assert_eq!(
+        riley.json(ALL).await["accounts"].as_array().unwrap().len(),
+        1
+    );
+    let yes = json!({ "personal": false, "confirmed": true });
+    done(riley.patch(&path(&second), yes).await).await;
+
+    let list = riley.json(ALL).await;
+    let (first, second) = (json!(id(&first)), &second["id"]);
+    for (name, private, accounts) in [
+        (HIDDEN, true, json!([first])),
+        (work, true, json!([second])),
+        ("both/lamp", true, json!([first, second])),
+        (tree, false, json!([first, second])),
+    ] {
+        let one = listed(&list, name);
+        assert_eq!(one["accounts"], accounts, "{one}");
+        assert_eq!(one["private"], private, "{one}");
+        assert_eq!(one["branch"], "main");
+        assert_eq!(one["address"], format!("https://github.com/{name}"));
+    }
+    assert_eq!(list["repositories"].as_array().unwrap().len(), 4);
+    let names = list["accounts"].as_array().unwrap().iter();
+    let names: Vec<_> = names.map(|one| &one["account"]).collect();
+    assert_eq!(names, ["riley-example", "riley-work"]);
+    assert!(list["accounts"][1]["allowed"].as_bool().unwrap());
+    // In this sandbox, only one of them is on.
+    let within = format!("{ALL}?sandbox={}", id(&sandbox));
+    let there = riley.json(&within).await;
+    assert_eq!(there["accounts"][0]["allowed"], true);
+    assert_eq!(there["accounts"][1]["allowed"], false);
+    // Several windows ask GitHub only once.
+    let asked = place.github.listed();
+    tokio::join!(riley.json(ALL), riley.json(ALL), riley.json(&within));
+    assert_eq!(place.github.listed(), asked);
+
+    // Nobody else sees any of it, and nothing writes it down.
+    refused(alex.get(&within).await, StatusCode::NOT_FOUND).await;
+    assert_eq!(alex.json(ALL).await["repositories"], json!([]));
+    let ask = json!({ "repository": format!("https://github.com/{work}") });
+    done(riley.post(BRANCHES, ask.clone()).await).await;
+    done(riley.post(FOR, ask).await).await;
+    let log = place.home.server.log() + &format!("{:?}", audit(alex).await);
+    let tables = "SELECT string_agg(git_connections::text, ' ') FROM git_connections";
+    let log = log + &place.home.database.text(tables).await;
+    for name in [work, "shop", HIDDEN, "lamp"] {
+        assert!(!log.contains(name), "{name} in {log}");
+    }
+}
+
+#[tokio::test]
+async fn a_list_says_what_is_missing_and_why() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let work = "work/shop";
+    place.github.add(work, &[("a.txt", "a\n")]).await;
+    place.github.set_rights("riley-example", work, None);
+    place.github.set_rights("riley-work", HIDDEN, None);
+    place.accounts.have(riley, "riley-example", true).await;
+    let second = place.accounts.have(riley, "riley-work", true).await;
+    let names = |list: &Value| -> Vec<String> {
+        let all = list["repositories"].as_array().unwrap().iter();
+        let all = all.map(|one| one["name"].as_str().unwrap().to_owned());
+        all.collect()
+    };
+
+    // One that GitHub says nothing about takes nothing away from the other.
+    place.github.set_limited("riley-work", true);
+    let list = riley.json(ALL).await;
+    assert_eq!(names(&list), [HIDDEN]);
+    assert_eq!(list["accounts"][0]["problem"], Value::Null);
+    assert_eq!(list["accounts"][1]["problem"], "unclear");
+    // That isn't kept, so it is there as soon as GitHub answers.
+    place.github.set_limited("riley-work", false);
+    assert_eq!(names(&riley.json(ALL).await), [HIDDEN, work]);
+
+    // Its owner disconnects it while GitHub still answers.
+    let third = place.accounts.have(riley, "riley-third", true).await;
+    place.github.hold_lists(true);
+    let asked = place.github.listed();
+    let waits = riley.json(ALL);
+    let disconnects = async {
+        while place.github.listed() == asked {
+            sleep(Duration::from_millis(20)).await;
+        }
+        done(riley.delete(&third).await).await;
+        place.github.hold_lists(false);
+    };
+    let (late, ()) = tokio::join!(waits, disconnects);
+    let of_third = late["accounts"].as_array().unwrap().last().unwrap();
+    assert_eq!(of_third["account"], "riley-third");
+    assert_eq!(of_third["problem"], "signedOut", "{late}");
+    let nobodys = |list: &Value| !list.to_string().contains(id(&third));
+    let now = riley.json(ALL).await;
+    assert!(nobodys(&now), "{now}");
+
+    // What was kept of one goes with it.
+    done(riley.delete(&second).await).await;
+    assert_eq!(names(&riley.json(ALL).await), [HIDDEN]);
+
+    // GitHub has ended the login of another one, without telling anyone.
+    let fourth = place.accounts.have(riley, "riley-fourth", true).await;
+    {
+        let mut now = place.accounts.gh.github.now();
+        now.works.retain(|_, who| *who != "riley-fourth");
+    }
+    let list = riley.json(ALL).await;
+    assert_eq!(list["accounts"][1]["id"], id(&fourth));
+    assert_eq!(list["accounts"][1]["problem"], "signedOut");
+    assert_eq!(names(&list), [HIDDEN]);
+}
+
+#[tokio::test]
+async fn organizations_that_refuse_and_what_is_left_out() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let names = |number| format!("riley-example/one-{number}");
+    place.github.add_names((0..2_150).map(names));
+    place
+        .github
+        .refuse_for(&[(21, Some("greenhouse")), (22, None)]);
+    place.accounts.have(riley, "riley-example", true).await;
+    let list = riley.json(ALL).await;
+    let account = &list["accounts"][0];
+    assert_eq!(
+        account["refusing"],
+        json!({ "names": ["greenhouse"], "unnamed": 1 })
+    );
+    assert_eq!(list["repositories"].as_array().unwrap().len(), 2_000);
+    // GitHub only says how many pages there are.
+    assert_eq!(account["more"], 200);
+    assert_eq!(list["repositories"][0]["name"], HIDDEN);
+    assert_eq!(list["repositories"][1_999]["name"], names(1_998));
+}
+
+#[tokio::test]
+async fn people_read_what_is_in_the_way_before_they_start() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let machine = id(&place.home.machine);
+    let sandbox = place.personal().await;
+    let work = "work/shop";
+    place.github.add(work, &[("a.txt", "a\n")]).await;
+    let check = async |address: &str, sandbox: Option<&str>| {
+        let ask = json!({ "repository": address, "sandbox": sandbox, "machine": machine });
+        done(riley.post(FOR, ask).await).await
+    };
+    let at_work = format!("https://github.com/{work}");
+    let found = check(&at_work, None).await;
+    assert_eq!(found["problem"], Value::Null);
+    assert!(found["hint"].as_str().unwrap().contains("connect GitHub"));
+
+    place.accounts.have(riley, "riley-example", true).await;
+    let second = place.accounts.have(riley, "riley-work", false).await;
+    place.github.set_rights("riley-example", work, None);
+    let nothing = |found: &Value| found["problem"].is_null() && found["hint"].is_null();
+    let found = check(&at_work, None).await;
+    assert!(nothing(&found), "{found}");
+    assert_eq!(found["chosen"], id(&second));
+    let found = check(&at_work, Some(id(&sandbox))).await;
+    let problem = found["problem"].as_str().unwrap();
+    assert!(problem.contains("riley-work reaches this repository, but isn't turned on"));
+    done(
+        riley
+            .put(&format!("{second}/sandboxes/{}", id(&sandbox)))
+            .await,
+    )
+    .await;
+    assert!(nothing(&check(&at_work, Some(id(&sandbox))).await));
+
+    let found = check("https://github.com/greenhouse/none", None).await;
+    let problem = found["problem"].as_str().unwrap();
+    assert!(problem.starts_with("None of your GitHub accounts reaches"));
+    assert!(problem.contains("github.com/orgs/greenhouse/sso"));
+    // Nobody knows while GitHub isn't answering, so it says nothing wrong.
+    place.github.set_down(true);
+    let found = check("https://github.com/greenhouse/other", None).await;
+    assert!(nothing(&found), "{found}");
+    place.github.set_down(false);
+
+    // The machine only lets GitHub through.
+    let elsewhere = "https://git.example/alex/shop";
+    let found = check(elsewhere, None).await;
+    let problem = found["problem"].as_str().unwrap();
+    assert!(problem.contains("network rules don't allow git.example"));
+    let network = json!({ "network": "proxy", "publicInternet": true });
+    let change = json!({ "network": network });
+    done(place.home.alex.patch(&place.home.settings, change).await).await;
+    let found = check(elsewhere, None).await;
+    assert_eq!(found["problem"], Value::Null);
+    assert!(
+        found["hint"]
+            .as_str()
+            .unwrap()
+            .contains("only work at GitHub")
+    );
+
+    // The branches come from GitHub, without any that nobody could start from.
+    let many = (0..520).map(|number| format!("topic/{number}"));
+    place
+        .github
+        .add_branches(work, ["a b".into()].into_iter().chain(many));
+    let ask = json!({ "repository": at_work, "account": id(&second) });
+    let found = done(riley.post(BRANCHES, ask.clone()).await).await;
+    let names = found["names"].as_array().unwrap();
+    assert_eq!((names.len(), &found["more"]), (499, &json!(true)));
+    assert_eq!((&names[0], &names[1]), (&json!("main"), &json!("topic/0")));
+    assert_eq!(found["usual"], "main");
+    let without = json!({ "repository": at_work });
+    assert_eq!(done(riley.post(BRANCHES, without).await).await, found);
+    let elsewhere = json!({ "repository": elsewhere });
+    let unknown = json!({ "repository": "https://github.com/greenhouse/none" });
+    let none = json!({ "usual": null, "names": [], "more": false });
+    for of in [elsewhere, unknown.clone()] {
+        assert_eq!(done(riley.post(BRANCHES, of).await).await, none);
+    }
+    // GitHub names only the first 500, and the usual one isn't always among them.
+    let large = "work/large";
+    place.github.add(large, &[("a.txt", "a\n")]).await;
+    let many = (0..520).map(|number| format!("topic/{number}"));
+    place.github.add_branches(large, many);
+    place.github.set_usual_branch(large, "zebra");
+    let of = json!({ "repository": format!("https://github.com/{large}") });
+    let found = done(riley.post(BRANCHES, of).await).await;
+    assert_eq!(found["usual"], "zebra");
+    assert_eq!(found["names"][0], "zebra");
+    refused(
+        place.home.alex.post(BRANCHES, ask.clone()).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    place.github.set_down(true);
+    for of in [ask, unknown] {
+        let said = refused(riley.post(BRANCHES, of).await, StatusCode::CONFLICT).await;
+        assert!(said.contains("You can still type one"), "{said}");
+    }
 }

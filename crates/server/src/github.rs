@@ -9,7 +9,7 @@ use std::{fmt::Write, time::Duration};
 
 use axum::body::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use reqwest::{
@@ -46,6 +46,8 @@ const MOST_ACCOUNTS: usize = 20;
 const LONGEST_READ: Duration = Duration::from_secs(10 * 60);
 /// Of everything that an account reaches. Several hundred repositories are normal.
 const MOST_PAGES_OF_ALL: usize = 20;
+/// Of a repository's branches. Others can still be typed.
+const MOST_PAGES_OF_BRANCHES: usize = 5;
 /// GitHub asks programs not to send many requests at once.
 const PAGES_AT_ONCE: usize = 5;
 
@@ -113,9 +115,19 @@ pub enum Reading {
 #[derive(Default, Serialize)]
 pub struct Reach {
     accounts: Vec<Installed>,
-    repositories: Vec<Repository>,
+    pub repositories: Vec<Repository>,
     /// How many more there are.
-    more: usize,
+    pub more: usize,
+    #[serde(skip)]
+    pub refusing: Refusing,
+}
+
+/// Organizations that want people to sign in there first. GitHub leaves out what they have.
+#[derive(Clone, Default, Serialize)]
+pub struct Refusing {
+    pub names: Vec<String>,
+    /// GitHub only gives their numbers, and doesn't always say what they are called.
+    pub unnamed: usize,
 }
 
 #[derive(Serialize)]
@@ -128,10 +140,46 @@ struct Installed {
 }
 
 #[derive(Serialize)]
-struct Repository {
-    name: String,
-    address: String,
+pub struct Repository {
+    pub name: String,
+    pub address: String,
+    pub private: bool,
+    /// The branch that people get if they name none.
+    #[serde(skip)]
+    pub branch: Option<String>,
+    #[serde(skip)]
+    pub changed_at: Option<OffsetDateTime>,
+}
+
+/// The same in GitHub's words.
+#[derive(Deserialize)]
+struct Listed {
+    full_name: String,
     private: bool,
+    default_branch: Option<String>,
+    pushed_at: Option<String>,
+}
+
+impl From<Listed> for Repository {
+    fn from(one: Listed) -> Self {
+        let changed_at = one.pushed_at.as_deref();
+        Self {
+            address: format!("https://{HOST}/{}", one.full_name),
+            name: one.full_name,
+            private: one.private,
+            branch: one.default_branch,
+            changed_at: changed_at.and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok()),
+        }
+    }
+}
+
+/// All pages of a list at GitHub, or as many as we want.
+struct Pages<T> {
+    all: Vec<T>,
+    /// How many pages there are after these.
+    left_out: usize,
+    /// Of the first one.
+    headers: HeaderMap,
 }
 
 pub enum Failure {
@@ -385,6 +433,7 @@ impl GitHub {
         struct Answered {
             full_name: String,
             private: bool,
+            default_branch: Option<String>,
             #[serde(default)]
             permissions: Permissions,
         }
@@ -397,6 +446,7 @@ impl GitHub {
             rights: Rights::None,
             private: false,
             name: name.into(),
+            branch: None,
         };
         let mut address = self.api.join(&format!("repos/{name}"));
         // Once, because GitHub leads to the new name of one that was renamed.
@@ -433,6 +483,7 @@ impl GitHub {
                 },
                 private: found.private,
                 name: found.full_name,
+                branch: found.default_branch,
             });
         }
         Err(Failure::Unclear)
@@ -486,33 +537,45 @@ impl GitHub {
         }
     }
 
+    /// Reads a list with the login. One page after the other, several hundred would take seconds.
+    async fn pages<T: DeserializeOwned>(
+        &self,
+        access: &Secret,
+        path: &str,
+        most: usize,
+    ) -> Answer<Pages<T>> {
+        let page = async |number: usize| {
+            let and = if path.contains('?') { '&' } else { '?' };
+            let path = format!("{path}{and}per_page={PAGE}&page={number}");
+            let request = self.api(Method::GET, &path)?.bearer_auth(access.reveal());
+            let mut answer = request.send().await.map_err(unclear)?;
+            let headers = answer.headers().clone();
+            Ok((parse::<Vec<T>>(&body(&mut answer).await?)?, headers))
+        };
+        let (mut all, headers) = page(1).await?;
+        let last = last_page(&headers).unwrap_or(1);
+        let wanted = last.min(most);
+        let rest = stream::iter(2..=wanted).map(async |number| Ok(page(number).await?.0));
+        let rest: Vec<Vec<T>> = rest.buffered(PAGES_AT_ONCE).try_collect().await?;
+        all.extend(rest.into_iter().flatten());
+        Ok(Pages {
+            all,
+            left_out: last - wanted,
+            headers,
+        })
+    }
+
     /// What the login of an account reaches, which is all that the account does. The newest changes
     /// come first.
     pub async fn reach_all(&self, access: &Secret) -> Answer<Reach> {
-        #[derive(Deserialize)]
-        struct Listed {
-            full_name: String,
-            private: bool,
-        }
-        let page = async |number: usize| {
-            let path = format!("user/repos?sort=pushed&per_page={PAGE}&page={number}");
-            let request = self.api(Method::GET, &path)?.bearer_auth(access.reveal());
-            let mut answer = request.send().await.map_err(unclear)?;
-            let last = last_page(answer.headers()).unwrap_or(number);
-            let found: Vec<Listed> = parse(&body(&mut answer).await?)?;
-            Ok((found, last))
-        };
-        let (mut all, last) = page(1).await?;
-        let wanted = last.min(MOST_PAGES_OF_ALL);
-        // One after the other, several hundred would take seconds.
-        let rest = stream::iter(2..=wanted).map(async |number| Ok(page(number).await?.0));
-        let rest: Vec<Vec<Listed>> = rest.buffered(PAGES_AT_ONCE).try_collect().await?;
-        all.extend(rest.into_iter().flatten());
+        let path = "user/repos?sort=pushed";
+        let found: Pages<Listed> = self.pages(access, path, MOST_PAGES_OF_ALL).await?;
         let mut reach = Reach {
-            more: (last - wanted) * PAGE,
+            more: found.left_out * PAGE,
+            refusing: self.refusing(access, &found.headers).await,
             ..Reach::default()
         };
-        for one in all {
+        for one in found.all {
             let owner = one.full_name.split('/').next().unwrap_or_default();
             if !reach.accounts.iter().any(|known| known.name == owner) {
                 reach.accounts.push(Installed {
@@ -521,13 +584,43 @@ impl GitHub {
                     workflows: true,
                 });
             }
-            reach.repositories.push(Repository {
-                address: format!("https://{HOST}/{}", one.full_name),
-                name: one.full_name,
-                private: one.private,
-            });
+            reach.repositories.push(one.into());
         }
         Ok(reach)
+    }
+
+    /// Which organizations GitHub left out of a list, as its header says.
+    async fn refusing(&self, access: &Secret, headers: &HeaderMap) -> Refusing {
+        #[derive(Deserialize)]
+        struct Organization {
+            id: u64,
+            login: String,
+        }
+        let ids = left_out(headers);
+        if ids.is_empty() {
+            return Refusing::default();
+        }
+        // Without an answer, people still hear that something is missing.
+        let known = self.pages(access, "user/orgs", 1).await;
+        let known: Vec<Organization> = known.map(|known| known.all).unwrap_or_default();
+        let known = known.into_iter().filter(|one| ids.contains(&one.id));
+        let names: Vec<_> = known.map(|one| one.login).collect();
+        Refusing {
+            unnamed: ids.len().saturating_sub(names.len()),
+            names,
+        }
+    }
+
+    /// The names of a repository's branches, and whether there are more.
+    pub async fn branches(&self, access: &Secret, name: &str) -> Answer<(Vec<String>, bool)> {
+        #[derive(Deserialize)]
+        struct Branch {
+            name: String,
+        }
+        let path = format!("repos/{name}/branches");
+        let found: Pages<Branch> = self.pages(access, &path, MOST_PAGES_OF_BRANCHES).await?;
+        let names = found.all.into_iter().map(|one| one.name).collect();
+        Ok((names, found.left_out > 0))
     }
 
     /// What the app of an older connection reaches.
@@ -554,11 +647,6 @@ impl GitHub {
             total_count: usize,
             repositories: Vec<Listed>,
         }
-        #[derive(Deserialize)]
-        struct Listed {
-            full_name: String,
-            private: bool,
-        }
         let get = |path: String| {
             let request = self.api(Method::GET, &path);
             request.map(|request| request.bearer_auth(access.reveal()))
@@ -583,11 +671,7 @@ impl GitHub {
                 count += found.repositories.len();
                 reach
                     .repositories
-                    .extend(found.repositories.into_iter().map(|one| Repository {
-                        address: format!("https://{HOST}/{}", one.full_name),
-                        name: one.full_name,
-                        private: one.private,
-                    }));
+                    .extend(found.repositories.into_iter().map(Repository::from));
                 if last || page == MOST_PAGES {
                     reach.more += found.total_count.saturating_sub(count);
                     break;
@@ -651,6 +735,16 @@ fn last_page(headers: &HeaderMap) -> Option<usize> {
     let address = Url::parse(address).ok()?;
     let (_, page) = address.query_pairs().find(|(name, _)| name == "page")?;
     page.parse().ok()
+}
+
+/// The numbers in a header such as `partial-results; organizations=21955855,20582480`.
+fn left_out(headers: &HeaderMap) -> Vec<u64> {
+    let said = headers
+        .get("x-github-sso")
+        .and_then(|one| one.to_str().ok());
+    let all = said.and_then(|said| said.split("organizations=").nth(1));
+    let all = all.unwrap_or_default().split(',');
+    all.filter_map(|id| id.trim().parse().ok()).collect()
 }
 
 fn unclear(error: reqwest::Error) -> Failure {

@@ -14,10 +14,12 @@ use uuid::Uuid;
 
 use super::{
     App, Problem,
-    request::{Body, Ids, NeedsGitHub},
+    request::{Body, Ids, NeedsGitHub, NeedsRepositories},
 };
 use crate::{
-    git::{Change, Choices, Connection, GitConnections, Now, Shown, Trouble},
+    git::{
+        Branches, Change, Checked, Choices, Connection, GitConnections, List, Now, Shown, Trouble,
+    },
     github::{Form, Reach},
     identity::SignedIn,
     token::Token,
@@ -29,7 +31,9 @@ const PAGE: &str = "/git";
 pub fn router() -> Router<App> {
     Router::new()
         .route("/git-connections", get(list).post(begin))
-        .route("/git-connections/for", get(choices))
+        .route("/git-connections/for", get(choices).post(check))
+        .route("/git-connections/repositories", get(repositories))
+        .route("/git-connections/branches", post(branches))
         .route(
             "/git-connections/new",
             get(connecting).post(connect).delete(stop_connecting),
@@ -47,9 +51,14 @@ pub fn router() -> Router<App> {
 /// for the web page after that, because every program on a device can use its token. None of this works on a device
 /// whose owner hasn't agreed to it, see `PAGE` in `devices.rs`.
 pub fn device_router() -> Router<App> {
+    // The names of all private repositories, which an older approval said nothing about.
+    let names = Router::new()
+        .route("/git-connections/repositories", get(repositories))
+        .route("/git-connections/branches", post(branches))
+        .layer(Extension(NeedsRepositories));
     Router::new()
         .route("/git-connections", get(list_for_device))
-        .route("/git-connections/for", get(choices))
+        .route("/git-connections/for", get(choices).post(check))
         .route(
             "/git-connections/new",
             get(connecting).post(connect).delete(stop_connecting),
@@ -57,6 +66,7 @@ pub fn device_router() -> Router<App> {
         .route("/git-connections/{id}", delete(disconnect))
         .route("/git-connections/{id}/yes", post(yes))
         .layer(Extension(NeedsGitHub))
+        .merge(names)
 }
 
 async fn list_for_device(
@@ -104,9 +114,11 @@ struct Wanted {
     repository: String,
     /// A personal one, if the session begins there.
     sandbox: Option<Uuid>,
+    machine: Option<Uuid>,
 }
 
-/// Which accounts fit a repository, before a session begins with it.
+/// Which accounts fit a repository, for older plugins. A proxy in front of the server may write addresses into its log,
+/// so everything newer sends names of repositories in the body, see [`check`].
 async fn choices(
     State(git): State<GitConnections>,
     by: SignedIn,
@@ -114,6 +126,48 @@ async fn choices(
 ) -> Result<Json<Choices>, Problem> {
     let choices = git.choices(&by, &wanted.repository, wanted.sandbox);
     Ok(Json(choices.await?.ok_or(Problem::NOT_FOUND)?))
+}
+
+/// Which accounts fit a repository, and what is in the way, before a session begins with it.
+async fn check(
+    State(git): State<GitConnections>,
+    by: SignedIn,
+    Body(wanted): Body<Wanted>,
+) -> Result<Json<Checked>, Problem> {
+    let checked = git.check(&by, &wanted.repository, wanted.sandbox, wanted.machine);
+    Ok(Json(checked.await?.ok_or(Problem::NOT_FOUND)?))
+}
+
+#[derive(Deserialize)]
+struct Within {
+    /// A personal one, if the session begins there.
+    sandbox: Option<Uuid>,
+}
+
+/// All that the person can start a session from.
+async fn repositories(
+    State(git): State<GitConnections>,
+    by: SignedIn,
+    Query(within): Query<Within>,
+) -> Result<Json<List>, Problem> {
+    let all = git.repositories(&by, within.sandbox).await?;
+    Ok(Json(all.ok_or(Problem::NOT_FOUND)?))
+}
+
+#[derive(Deserialize)]
+struct Of {
+    repository: String,
+    account: Option<Uuid>,
+}
+
+async fn branches(
+    State(git): State<GitConnections>,
+    by: SignedIn,
+    Body(of): Body<Of>,
+) -> Result<Json<Branches>, Problem> {
+    let found = git.branches(&by, &of.repository, of.account).await?;
+    let found = found.ok_or(Problem::NOT_FOUND)?;
+    Ok(Json(found.map_err(Problem::conflict)?))
 }
 
 /// How far the person is with connecting an account, or `null`.

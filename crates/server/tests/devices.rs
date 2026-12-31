@@ -1084,16 +1084,17 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         Some("7"),
         Some("8"),
         Some("9"),
+        Some("10"),
         Some("999"),
     ] {
         let answer = ask(Method::GET, "/machines", version).await;
         assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
-        assert_eq!(answer.headers()["swarm-device-version"], "10");
+        assert_eq!(answer.headers()["swarm-device-version"], "12");
     }
     for version in ["0", "", "-1", "two", "99999999999"] {
         for path in ["/machines", "/sessions", "/questions"] {
             let answer = ask(Method::GET, path, Some(version)).await;
-            assert_eq!(answer.headers()["swarm-device-version"], "10");
+            assert_eq!(answer.headers()["swarm-device-version"], "12");
             let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
             assert!(reason.contains("Update the plugin"), "{reason}");
         }
@@ -1112,7 +1113,7 @@ async fn the_server_and_devices_say_which_version_they_speak() {
         assert_eq!(answer.status(), StatusCode::UPGRADE_REQUIRED, "{path}");
     }
     // Which version of the swarm it is only matters to people, and nobody else hears it.
-    let answer = ask(Method::GET, "/version", Some("10")).await;
+    let answer = ask(Method::GET, "/version", Some("12")).await;
     let swarm: Value = answer.json().await.unwrap();
     assert_eq!(swarm, json!({ "version": "development" }));
     let stranger = laptop.client.get(format!("{}/version", laptop.url));
@@ -1333,6 +1334,30 @@ async fn a_device_uses_accounts_at_github_only_since_its_owner_agreed_to_that() 
     done(alex.post("/device-requests/answer", body).await).await;
     for answer in answers().await {
         assert_ne!(answer.status(), StatusCode::FORBIDDEN, "{}", answer.url());
+    }
+
+    // That said nothing about the names of all repositories.
+    let names = async || {
+        let list = laptop.get("/git-connections/repositories").await;
+        let of = json!({ "repository": "https://github.com/alex/shop" });
+        [list, laptop.post("/git-connections/branches", of).await]
+    };
+    for page in [11, 12] {
+        for answer in names().await {
+            let reason = refused(answer, StatusCode::FORBIDDEN).await;
+            assert!(
+                reason.starts_with("Approve this device again to see your repositories"),
+                "{reason}"
+            );
+        }
+        let of = json!({ "repository": "https://github.com/alex/shop" });
+        done(laptop.post("/git-connections/for", of).await).await;
+        let started = done(laptop.post("/start", json!({ "name": "" })).await).await;
+        let body = json!({ "code": started["code"], "approve": true, "page": page });
+        done(alex.post("/device-requests/answer", body).await).await;
+    }
+    for answer in names().await {
+        done(answer).await;
     }
 }
 

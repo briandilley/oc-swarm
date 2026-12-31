@@ -118,7 +118,7 @@ fn parse_address(text: &str) -> Result<Url, &'static str> {
 }
 
 /// The rules of `git check-ref-format --branch`.
-fn is_branch(name: &str) -> bool {
+pub fn is_branch(name: &str) -> bool {
     let wrong = |one: char| one.is_control() || " ~^:?*[\\".contains(one);
     name.len() <= LONGEST_BRANCH
         && !name.starts_with('-')

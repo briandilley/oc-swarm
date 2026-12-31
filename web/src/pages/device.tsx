@@ -16,7 +16,7 @@ type Asked = {
 }
 
 /** The version of what a person agrees to here. `PAGE` in `devices.rs` says when it goes up. */
-const PAGE = 11
+const PAGE = 12
 
 /** Where someone lets OpenCode on their computer sign in, using the code it shows. */
 export function ConnectDevice() {
@@ -191,6 +191,10 @@ function Decide(props: { asked: Asked; done: (approved: boolean) => void; cancel
             </List.Item>
             <List.Item>
               Start sessions from every repository that those accounts reach, also private ones, and choose the account {since(10)}
+            </List.Item>
+            <List.Item>
+              See the names of all those repositories, and their branches. Any program on this device that can read its login can see
+              them too {since(12)}
             </List.Item>
             <List.Item>Have agents work in sandboxes with their login, which can read and change all of that {since(10)}</List.Item>
             <List.Item>Use the self-hosted models that others share with you, which can make them wait</List.Item>

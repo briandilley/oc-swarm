@@ -100,7 +100,7 @@ impl Default for Places {
 
 impl Places {
     /// Waits for as long as it takes. Whoever starts many only waits for themselves.
-    async fn take(&self, person: Uuid) -> anyhow::Result<[OwnedSemaphorePermit; 2]> {
+    pub(super) async fn take(&self, person: Uuid) -> anyhow::Result<[OwnedSemaphorePermit; 2]> {
         let own = {
             let mut each = self.each.lock().unwrap_or_else(PoisonError::into_inner);
             // Nobody has or waits for one of these.

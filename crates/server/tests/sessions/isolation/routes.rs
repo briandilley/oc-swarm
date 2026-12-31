@@ -222,6 +222,9 @@ const CLONE: &str = r#"{"machineId":"{machine}","gitConnectionId":"{git}","aiCon
 const CLONE_AS: &str = r#"{"machineId":"{machine}","sandboxId":"{sandbox}","gitAccountId":"{git}",
     "aiConnectionId":"{ai}","model":"test-model","text":"say: Mine",
     "repository":"https://github.com/hidden/fish"}"#;
+const REPOSITORY: &str = r#"{"repository":"https://github.com/hidden/fish","sandbox":"{sandbox}",
+    "machine":"{machine}"}"#;
+const BRANCHES: &str = r#"{"repository":"https://github.com/hidden/fish","account":"{git}"}"#;
 const PLAN: &str = r#"{"id":"3b6ff0d2-5d3c-4b9e-9f0e-0c9c56e8a111","delegationId":"{plan}",
     "chat":"mine","tasks":[{"title":"Mine","brief":"say: Mine","machineId":"{machine}",
     "sandboxId":"{sandbox}","aiConnectionId":"{ai}","model":"test-model",
@@ -467,6 +470,12 @@ pub const THEIRS: &[(&str, &str)] = &[
         "GET /api/git-connections/for?repository=https://github.com/hidden/fish&sandbox={sandbox}",
         "",
     ),
+    ("POST /api/git-connections/for", REPOSITORY),
+    ("POST /api/git-connections/branches", BRANCHES),
+    (
+        "GET /api/git-connections/repositories?sandbox={sandbox}",
+        "",
+    ),
     ("PATCH /api/git-connections/{git}", r#"{"personal":true}"#),
     ("DELETE /api/git-connections/{git}", ""),
     ("GET /api/git-connections/{git}/repositories", ""),
@@ -645,6 +654,12 @@ pub const THEIRS: &[(&str, &str)] = &[
     ("GET /api/device/forwards/{forward}/connection", ""),
     (
         "GET /api/device/git-connections/for?repository=https://github.com/hidden/fish&sandbox={sandbox}",
+        "",
+    ),
+    ("POST /api/device/git-connections/for", REPOSITORY),
+    ("POST /api/device/git-connections/branches", BRANCHES),
+    (
+        "GET /api/device/git-connections/repositories?sandbox={sandbox}",
         "",
     ),
     ("DELETE /api/device/git-connections/{git}", ""),
@@ -828,7 +843,10 @@ const IDS: &[&str] = &[
     "delegations Tool.server",
     "devices NewConnection.id",
     "files Tapped.attempt",
+    "git Of.account",
+    "git Wanted.machine",
     "git Wanted.sandbox",
+    "git Within.sandbox",
     "models EnteredServer.host_id",
     // Only means something while a phone waits, so `tests/phones.rs` tries it.
     "phones Answered.id",

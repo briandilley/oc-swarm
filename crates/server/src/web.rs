@@ -465,6 +465,8 @@ fn works_while_closed(method: &Method, path: &str) -> bool {
             ["git-connections", _, "repositories"]
             | ["git-connections", "for"]
             | ["device", "git-connections", "for"]
+            | ["git-connections", "repositories"]
+            | ["device", "git-connections", "repositories"]
             // Asks a host.
             | ["sandboxes", _, "ports"]
             | ["device", "sandboxes", _, "ports"]
@@ -716,6 +718,8 @@ mod tests {
             (Method::GET, "/git-connections/1/repositories", false),
             (Method::GET, "/git-connections/for", false),
             (Method::GET, "/device/git-connections/for", false),
+            (Method::GET, "/git-connections/repositories", false),
+            (Method::GET, "/device/git-connections/repositories", false),
             (Method::GET, "/device/git-connections", true),
             (Method::POST, "/git-connections/new", false),
             (Method::POST, "/device/git-connections/new", false),

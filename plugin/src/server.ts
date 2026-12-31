@@ -17,7 +17,7 @@ import type { Read, Warning } from "./without-asking.ts"
 
 /** What this plugin and its server say to each other, as a number that both send. `VERSION`
  * in `crates/server/src/web/devices.rs` is always the same, and says when to raise it. */
-export const VERSION = 10
+export const VERSION = 12
 /** Older servers don't have what this needs: they don't know which machines are set up, and
  * would start every session in a new sandbox. */
 const OLDEST_SERVER = 3
@@ -37,6 +37,9 @@ const HAS_WITHOUT_ASKING = 9
 const HAS_CLAUDE = 9
 /** The same for accounts at GitHub. */
 export const HAS_GITHUB = 10
+/** The first one with one list of everything that these accounts reach. It takes names of repositories only in the
+ * body, because a proxy in front of the server may write addresses into its log. */
+export const HAS_REPOSITORIES = 12
 /** Since then, a server only knows devices that were approved for what they can do now. */
 const APPROVED_SINCE = 7
 export const VERSION_HEADER = "swarm-device-version"
@@ -711,8 +714,8 @@ async function askOnce<T>(to: To, method: string, path: string, options: Asked) 
   if (options.file && [404, 405].includes(response.status) && versionOf(response) < TAKES_FILES)
     throw new Problem(`${to.server} doesn't take files yet. Ask its administrator to update it, or remove the files.`, TOO_OLD)
   const answer = await read(to, response, options.exact && response.ok)
-  // An older one doesn't know the address at all.
-  if (options.oldest && response.status === 404) checkVersion(to, response, options.oldest)
+  // An older one doesn't know the address at all, or not this way.
+  if (options.oldest && [404, 405].includes(response.status)) checkVersion(to, response, options.oldest)
   if (!response.ok) throw refusal(response, answer)
   if (!options.anyVersion) checkVersion(to, response, options.oldest)
   return answer as T

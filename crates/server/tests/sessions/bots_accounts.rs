@@ -13,6 +13,9 @@ use super::{
 };
 
 const WORK: &str = "work/shop";
+/// Nobody in this test writes its name, so whoever has that got it from the list.
+const LEDGER: &str = "work/ledger";
+const LIST: &str = "/git-connections/repositories";
 
 /// Asks for a login in every way that chooses between accounts, and whose name would be in commits.
 fn looks_for_logins() -> String {
@@ -62,6 +65,7 @@ async fn a_bot_never_gets_an_account_of_its_owner() {
     let work = accounts.have(riley, "riley-work", true).await;
     github.add(WORK, &[("shop.txt", "open\n")]).await;
     github.set_rights("riley-example", WORK, None);
+    github.add(LEDGER, &[("ledger.txt", "secret\n")]).await;
     let own = home.set_up_machine().await;
     let said = home.inside(&own, &looks_for_logins()).await;
     let whose = |what: &str| {
@@ -80,6 +84,9 @@ async fn a_bot_never_gets_an_account_of_its_owner() {
     bot.is_known().await;
     let home = &bot.place.home;
     let riley = bot.riley();
+    // The server has the list in memory while the bot works.
+    let list = riley.json(LIST).await.to_string();
+    assert!(list.contains(LEDGER), "{list}");
     let received = github.git.received().len();
     github.looked();
     // The last line comes from the server, so it was asked.
@@ -94,6 +101,13 @@ async fn a_bot_never_gets_an_account_of_its_owner() {
     bot.writes(&session, &look).await;
     assert_eq!(printed(&bot, &session, 2).await.trim(), nothing);
     bot.slack.wait_for_state(GENERAL, &thread, "Done.").await;
+    // Neither its agent nor anyone in the thread got a name from the list.
+    for heard in [
+        bot.place.last_question(),
+        format!("{:?}", bot.slack.posts(GENERAL, &thread)),
+    ] {
+        assert!(!heard.contains(LEDGER), "{heard}");
+    }
 
     // Nobody asked GitHub in Riley's name, and the server noted no login for it.
     assert_eq!(github.git.received().len(), received);
@@ -113,6 +127,17 @@ async fn a_bot_never_gets_an_account_of_its_owner() {
     let fits =
         format!("/git-connections/for?repository=https://github.com/{WORK}&sandbox={sandbox}");
     assert_eq!(riley.get(&fits).await.status(), StatusCode::NOT_FOUND);
+    let within = format!("{LIST}?sandbox={sandbox}");
+    assert_eq!(riley.get(&within).await.status(), StatusCode::NOT_FOUND);
     let shown = riley.json("/git-connections").await.to_string();
     assert!(!shown.contains(&sandbox), "{shown}");
+
+    // Nobody can sign in as a bot. Even if someone could, its list wouldn't be that of its owner.
+    let as_bot = format!(
+        "UPDATE sign_ins SET user_id = '{}' WHERE user_id = (SELECT owner_id FROM bots)",
+        bot.id()
+    );
+    home.database.run(&as_bot).await;
+    let nothing = json!({ "repositories": [], "accounts": [] });
+    assert_eq!(riley.json(LIST).await, nothing);
 }

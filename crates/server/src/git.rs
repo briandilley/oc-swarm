@@ -11,6 +11,7 @@
 mod choosing;
 mod cloning;
 mod connecting;
+mod listing;
 
 use std::{
     borrow::Cow,
@@ -35,6 +36,7 @@ use uuid::Uuid;
 pub use choosing::{Choices, Found, Rights};
 pub use cloning::{Waiting, Way};
 pub use connecting::Now;
+pub use listing::{Branches, Checked, List};
 
 use connecting::Connecting;
 
@@ -83,6 +85,7 @@ struct Inner {
     /// Who is at GitHub with a code, or was. One for each person.
     connecting: Mutex<HashMap<Uuid, Connecting>>,
     known: Mutex<choosing::Known>,
+    lists: listing::Lists,
     /// For clones that go through the server.
     places: cloning::Places,
     /// Where people may open this server, the main address first.
@@ -289,6 +292,7 @@ impl GitConnections {
             keeper,
             connecting: Mutex::default(),
             known: Mutex::default(),
+            lists: listing::Lists::default(),
             places: cloning::Places::default(),
             addresses,
             turns: Mutex::default(),
@@ -504,10 +508,7 @@ impl GitConnections {
             Some(Current::Unclear) => return Ok(Some(Err(UNKNOWN))),
             None => return Ok(None),
         };
-        let reach = match kind {
-            Kind::App => self.0.github.reach(&login).await,
-            Kind::Gh => self.0.github.reach_all(&login).await,
-        };
+        let reach = self.0.reach(kind, &login).await;
         Ok(Some(reach.map_err(|_| UNKNOWN)))
     }
 
@@ -621,6 +622,7 @@ impl GitConnections {
                 .await?;
             have_usual(&mut change, owner).await?;
             change.commit().await?;
+            inner.lists.forget(id);
             git.stop_passing(id, None);
             inner.hosts.sync_all();
             let ended = !had_login || inner.end(id).await?;
@@ -773,9 +775,8 @@ impl GitConnections {
                 let whose = whose.unwrap_or("NAME");
                 return Ok(Cow::Owned(format!(
                     "None of your GitHub accounts that this sandbox may use reaches a repository at this address. \
-                     Check the address. If {whose} is an organization with a sign-in of its own, open \
-                     github.com/orgs/{whose}/sso, sign in there, and connect your account again. Its owners may also \
-                     have to allow GitHub CLI first. Then try again."
+                     Check the address. {} Then try again.",
+                    organization(whose)
                 )));
             }
             Some((true, _, true)) => {
@@ -805,6 +806,7 @@ impl GitConnections {
         let mut later: HashMap<Uuid, Instant> = HashMap::new();
         loop {
             later.retain(|_, at| *at > Instant::now());
+            self.0.lists.forget_old();
             if let Err(error) = self.0.clone().keep_up_once(&mut later).await {
                 let error = format!("{error:#}");
                 tracing::warn!(error, "can't look after Git connections, trying again");
@@ -837,6 +839,14 @@ impl Author {
         }
         Ok((name.into(), email.into()))
     }
+}
+
+/// What to do if a repository belongs to one that lets no program in yet. The name has to be plain.
+fn organization(name: &str) -> String {
+    format!(
+        "If {name} is an organization with a sign-in of its own, open github.com/orgs/{name}/sso, sign in there, and \
+         connect your account again. Its owners may also have to allow GitHub CLI first."
+    )
 }
 
 /// As browsers say it, without a slash at the end.
@@ -1205,6 +1215,13 @@ impl Inner {
         Ok(Ok(first.then(|| self.github.choose(&app)).transpose()?))
     }
 
+    async fn reach(&self, kind: Kind, login: &Secret) -> Result<Reach, Failure> {
+        match kind {
+            Kind::App => self.github.reach(login).await,
+            Kind::Gh => self.github.reach_all(login).await,
+        }
+    }
+
     /// The login of a connection, with a new one if it is too old. It is for the owner
     /// themselves, or for a sandbox, if that may still have it. Nothing if it may not, or if there
     /// is no such connection any more.
@@ -1283,6 +1300,7 @@ impl Inner {
                 let mut change = self.pool.begin().await?;
                 sign_out(&mut change, id).await?;
                 change.commit().await?;
+                self.lists.forget(id);
                 Ok(Current::SignedOut)
             }
             Err(Failure::Unclear) if !anyway && left > LEAST_WITHOUT_ANSWER => {

@@ -1,6 +1,6 @@
 //! Sessions that start from their owner's private repositories at GitHub.
 
-use super::*;
+use super::{bots::add_bot, delegations::with, shared::Laptop, *};
 use support::{
     accounts::Accounts,
     github::{self, GitHub},
@@ -715,4 +715,68 @@ async fn phones_from_before_reach_nothing_through_accounts_with_a_code() {
     turn(&place, &session, 0).await;
     let session = session_in(start(json!({ "sandboxId": id(&personal) })).await);
     turn(&place, &session, 0).await;
+}
+
+#[tokio::test]
+async fn the_last_ones_that_someone_used_come_first() {
+    let (place, github, accounts) = Place::with_accounts().await;
+    let Home { riley, alex, .. } = &place.home;
+    for name in ["hidden/fish", "hidden/bird", "hidden/lamp"] {
+        github.add(name, &[("a.txt", "a\n")]).await;
+    }
+    accounts.have(riley, "riley-example", true).await;
+    let all = async |by: &Browser| {
+        let list = by.json("/git-connections/repositories").await;
+        let all = list["repositories"].as_array().unwrap().iter();
+        let all = all.map(|one| (one["name"].to_string(), !one["usedAt"].is_null()));
+        all.collect::<Vec<_>>()
+    };
+    let expected = |names: &[(&str, bool)]| -> Vec<_> {
+        let names = names.iter();
+        names
+            .map(|(name, used)| (format!("{name:?}"), *used))
+            .collect()
+    };
+    let elsewhere = format!("https://{}/hidden/fish", git::NAME);
+    for address in ["https://github.com/Hidden/LAMP.git", &elsewhere] {
+        place.start_private(address, None, "say: Hello").await;
+    }
+    let mut others = place.new_session("say: Hello");
+    others["repository"] = "https://github.com/hidden/bird".into();
+    others["aiConnectionId"] = place.for_alex().await.into();
+    done(alex.post("/sessions", others).await).await;
+    // One of an agent's plan isn't something that Riley chose.
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let task = with(
+        place.task("Bird", "say: Hello"),
+        json!({ "repository": "https://github.com/hidden/bird" }),
+    );
+    let plan = place.propose(&laptop, json!([task])).await;
+    let approval = json!({ "version": 1, "hours": 4, "messages": 30 });
+    done(riley.post(&format!("{plan}/approve"), approval).await).await;
+    place.started(&plan, 1).await;
+    // Nor is what one of Riley's bots works with. Today it has other ways to its repositories, so this adds one.
+    let bot = add_bot(&place, riley, "riley", "Helper").await;
+    let of_bot = format!(
+        "INSERT INTO sessions (id, owner_id, agent_id, machine_name, model, repository, clone)
+         SELECT gen_random_uuid(), b.id, s.agent_id, s.machine_name, s.model,
+             'https://github.com/hidden/fish', 'done'
+         FROM bots b JOIN sessions s ON s.owner_id = b.owner_id WHERE b.id = '{bot}' LIMIT 1"
+    );
+    place.home.database.run(&of_bot).await;
+    let of_bot = format!("sessions WHERE owner_id = '{bot}' AND repository IS NOT NULL");
+    assert_eq!(place.home.database.count(&of_bot).await, "1");
+
+    let host = format!("{}/hidden/fish", git::NAME);
+    assert_eq!(
+        all(riley).await,
+        expected(&[
+            (&host, true),
+            ("hidden/lamp", true),
+            ("hidden/fish", false),
+            ("hidden/bird", false),
+        ])
+    );
+    // Without an account at GitHub, people still have what they used themselves.
+    assert_eq!(all(alex).await, expected(&[("hidden/bird", true)]));
 }
