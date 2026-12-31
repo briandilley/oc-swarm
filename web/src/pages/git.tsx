@@ -18,7 +18,7 @@ import {
 import { modals } from "@mantine/modals"
 import { notifications } from "@mantine/notifications"
 import { type ReactNode, useEffect, useState } from "react"
-import { Link, useSearchParams } from "react-router"
+import { Link, useLocation, useSearchParams } from "react-router"
 
 import { client, type Ended, type GitConnecting, type GitConnection, type GitReach, request, useApi, useChange } from "../api"
 import { confirm, Empty, Facts, Loaded, openForm, Page, Section, Setting, When } from "../parts"
@@ -43,6 +43,8 @@ export function GitConnections() {
   const connections = useApi<GitConnection[]>("/git-connections", 10)
   const connecting = useApi<GitConnecting | null>(NEW, 2)
   const [asked] = useSearchParams()
+  // What they had filled in there.
+  const { state } = useLocation()
   const now = connecting.data
   // The new account is in the list then, and has replaced an older connection to the same one.
   useEffect(() => {
@@ -57,9 +59,14 @@ export function GitConnections() {
     <Page
       title="Git connections"
       action={
-        asked.get("from") === "set-up" && (
-          <Button size="xs" variant={usable(connections.data).length > 0 ? "filled" : "default"} component={Link} to="/set-up">
-            Back to Set up your machines
+        (asked.get("from") === "set-up" || asked.get("from") === "session") && (
+          <Button
+            size="xs"
+            variant={usable(connections.data).length > 0 ? "filled" : "default"}
+            component={Link}
+            {...(asked.get("from") === "session" ? { to: "/sessions/new", state } : { to: "/set-up" })}
+          >
+            {asked.get("from") === "session" ? "Back to your new session" : "Back to Set up your machines"}
           </Button>
         )
       }

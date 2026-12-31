@@ -679,8 +679,6 @@ export type GitConnecting =
   | { state: "waiting"; code: string; page: string; until: string }
   | { state: "connected"; id: string; account: string; confirmed: boolean }
   | { state: "failed"; reason: string }
-/** Which accounts fit a repository. Nothing is chosen if several do, or if it makes no difference. */
-export type GitChoices = { chosen: string | null; accounts: { id: string; account: string }[] }
 /** What a Git connection reaches right now. */
 export type GitReach = {
   accounts: { name: string; all: boolean; workflows: boolean }[]

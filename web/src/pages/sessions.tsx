@@ -15,10 +15,8 @@ import {
   Table,
   Text,
   Textarea,
-  TextInput,
 } from "@mantine/core"
-import { useDebouncedValue } from "@mantine/hooks"
-import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query"
+import { useQuery, type UseQueryResult } from "@tanstack/react-query"
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 
@@ -30,9 +28,7 @@ import {
   CLAUDE_PLANS,
   type ClaudePlan,
   client,
-  type GitChoices,
   type GitConnection,
-  type GitReach,
   type Machine,
   type Model,
   type OpenSession,
@@ -62,6 +58,7 @@ import { BesidePreview, PreviewButton, usePreview } from "./session-preview"
 import { PlansWaiting } from "./plans"
 import { InTheWay } from "./sandboxes"
 import { QuestionCard } from "./session-questions"
+import { BranchField, RepositoryField, useStart } from "./start-from"
 import { terminalsPath } from "./terminals"
 
 const LONGEST_PROMPT = 100_000
@@ -309,6 +306,11 @@ type Again = {
   text: string
   /** Names of files that the server doesn't have any more. */
   files: string[]
+  /** If they chose something else than their default. */
+  how?: "ask" | "without" | undefined
+  /** Whether a new sandbox may use their GitHub account, and which one they chose. */
+  withGit?: boolean
+  account?: string | null
 }
 
 const OFF_HERE = "An administrator turned this off for this machine. Your default doesn't count here."
@@ -330,21 +332,12 @@ function StartForm(props: {
   const [chosenPlace, setPlace] = useState(again && (again.sandbox ?? NEW))
   const [chosenConnection, setConnection] = useState(again?.connection ?? null)
   const [chosenModel, setModel] = useState(again?.model)
-  const [repository, setRepository] = useState(again?.repository ?? "")
-  const [branch, setBranch] = useState(again?.branch ?? "")
   const [text, setText] = useState(again?.text ?? "")
-  const [withGit, setWithGit] = useState(false)
-  const [chosenHow, setHow] = useState<"ask" | "without">()
-  const [chosenAccount, setAccount] = useState<string | null>(null)
+  const [withGit, setWithGit] = useState(again?.withGit ?? false)
+  const [chosenHow, setHow] = useState(again?.how)
+  const [chosenAccount, setAccount] = useState(again?.account ?? null)
   // The usual one comes first.
   const accounts = usableAccounts(useApi<GitConnection[]>("/git-connections", 30).data)
-  const reached = useQueries({
-    queries: accounts
-      .filter(({ signedIn }) => signedIn)
-      .map(({ id }) => ({ queryKey: [`/git-connections/${id}/repositories`], refetchInterval: 60_000 })),
-    combine: (all) => all.flatMap(({ data }) => (data as GitReach | undefined)?.repositories.map(({ address }) => address) ?? []),
-  })
-  const suggested = [...new Set(reached)]
   const files = usePromptFiles()
 
   /** Where a session can work on a machine: in one that its owner keeps, or in a new one. */
@@ -373,9 +366,8 @@ function StartForm(props: {
   const how = chosen?.mayWorkWithoutAsking ? (chosenHow ?? usual) : "ask"
 
   const gives = place === NEW && withGit && accounts.length > 0
-  const [typed] = useDebouncedValue(repository.trim(), 400)
-  const where = new URLSearchParams({ repository: typed, ...(place && place !== NEW && { sandbox: place }) })
-  const fitting = useApi<GitChoices>(accounts.length > 1 && typed ? `/git-connections/for?${where}` : undefined, 60).data
+  const from = useStart(again, machine, place && place !== NEW ? place : null)
+  const fitting = from.checked
   const unclear = fitting && !fitting.chosen && fitting.accounts.length > 1
   // Several fit the repository equally well, or nothing says which one the new sandbox should have.
   const asksFor = unclear ? fitting.accounts : gives && accounts.length > 1 && !fitting?.chosen ? accounts : []
@@ -390,8 +382,8 @@ function StartForm(props: {
         gitAccountId: asksFor.length > 0 ? account : null,
         aiConnectionId: connection,
         model,
-        repository,
-        branch,
+        repository: from.address,
+        branch: from.branch,
         text,
         files,
         // Without this, the server does what the person wants for all new ones, or asks first if that changed.
@@ -399,8 +391,15 @@ function StartForm(props: {
       })),
     { quiet: true, done: (started) => started && navigate(`/sessions/${started.id}`) },
   )
-  const ready = Boolean(machine && place && connection && model.trim() && text.trim() && files.ready && (asksFor.length === 0 || account))
+  const ready = Boolean(machine && place && connection && model.trim() && text.trim() && files.ready && from.ready && (asksFor.length === 0 || account))
+  /** For when the person comes back from connecting GitHub. */
+  const kept: Again = {
+    ...{ machine: machine ?? null, sandbox: place && place !== NEW ? place : null, connection: connection ?? null, model, text, how: chosenHow, withGit, account: chosenAccount },
+    ...{ repository: from.address, branch: from.branch, files: files.files.length > 0 ? files.files.map(({ file }) => file.name) : (again?.files ?? []) },
+  }
   const send = () => {
+    // The person sees first what comes out of the address of a page.
+    if (from.tidy()) return
     const chosen = ready && !start.isPending && files.take()
     if (chosen) start.mutate(chosen)
   }
@@ -529,33 +528,7 @@ function StartForm(props: {
             setModel(model)
           }}
         />
-        <Autocomplete
-          label="Git repository (optional)"
-          description={
-            <>
-              The agent starts with a copy of it. Leave this empty to start with an empty folder.{" "}
-              {accounts.length === 0 && (
-                <>
-                  For private ones, first{" "}
-                  <Anchor component={Link} to="/git" size="xs">
-                    connect GitHub
-                  </Anchor>
-                  .
-                </>
-              )}
-            </>
-          }
-          placeholder="https://github.com/alex/shop"
-          data={suggested}
-          limit={20}
-          value={repository}
-          onChange={setRepository}
-          maxLength={500}
-          inputMode="url"
-          autoCapitalize="none"
-          autoComplete="off"
-          spellCheck={false}
-        />
+        <RepositoryField start={from} kept={kept} />
         {asksFor.length > 0 && (
           <Select
             label="GitHub account"
@@ -572,16 +545,7 @@ function StartForm(props: {
             required
           />
         )}
-        <TextInput
-          label="Branch (optional)"
-          placeholder="The repository's usual one"
-          value={branch}
-          onChange={(event) => setBranch(event.currentTarget.value)}
-          maxLength={200}
-          autoCapitalize="none"
-          autoComplete="off"
-          spellCheck={false}
-        />
+        <BranchField start={from} />
         <Textarea
           label="Prompt"
           placeholder="What should the agent do?"
