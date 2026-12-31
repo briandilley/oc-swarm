@@ -83,6 +83,8 @@ it allows nothing.
 
 - **While you work on something else,** a line at the bottom says when a remote agent needs you. Click it, press Ctrl+Y or run
   `/swarm-answer`. You can also answer in your browser or on your phone. The first answer counts.
+- **If an agent works for hours without you,** the same line says so, and leads to its session. See
+  [Agents that work for long](#agents-that-work-for-long).
 - **`/diff`** shows what the agent changed.
 - **`/swarm-list`** keeps your remote sessions open beside your chat, and updates by itself:
 
@@ -124,6 +126,8 @@ OpenCode can show one while you use another window. Turn that on for OpenCode an
 ```json
 { "attention": { "notifications": true } }
 ```
+
+You get one when a remote agent needs your answer, and when one has worked for hours without you.
 
 ## Send files
 
@@ -182,6 +186,21 @@ An administrator can turn this off for a machine. All agents there ask then, als
 swarm had this, OpenCode has you approve it once more before it changes how your new sessions start.
 
 You can't turn it on in OpenCode Mobile, but you see it there, with a link to the page that changes it.
+
+## Agents that work for long
+
+After 4 hours without you, OpenCode tells you that an agent still works: with a [system notification](#system-notifications) while you use
+another window, and with a line at the bottom until you open its session. Click the line, press Ctrl+Y or run `/swarm-answer` to get there.
+The agent goes on meanwhile. To end it, press Esc twice or run `/swarm-stop`.
+
+- **It counts from your last prompt or answer.** What a local agent or another agent of a plan writes doesn't change that.
+- **Only work counts,** also that of subagents and of commands that the agent waits for. The time while it waits doesn't: for your answer,
+  for a place on its machine, for a shared model, or at a limit of its AI service. So your last prompt can be longer ago than the hours that
+  you read.
+- **You hear of it again** after 4 more hours.
+
+To choose other hours or **Never**, open **How your sessions work** on the web page, in the menu with your name. The line above the prompt
+has its address. Your [phone](phone.md#notifications) can tell you too.
 
 ## Let your local agent do it
 

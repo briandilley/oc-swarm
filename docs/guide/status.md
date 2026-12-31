@@ -54,6 +54,7 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models, and also for
   agents that [work without asking](opencode.md#let-an-agent-work-without-asking)
+- Hearing of an [agent that works for long](opencode.md#agents-that-work-for-long). Our tests set the hours instead of waiting for them
 - Connecting a real GitHub account
 - [The image and its script](hosts.md#the-image-and-its-script). Our tests set it up in `debian:13` and `ubuntu:26.04` through a real server and Docker, with the real
   downloads. Its tools worked as root and as the ordinary user, and [in a virtual machine](virtual-machines.md#with-the-tools-of-a-machine).

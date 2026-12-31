@@ -95,7 +95,8 @@ says nothing, attach the file again. The app has the same words for everything.
 
 ## Notifications
 
-**Notifications** say on a phone when an agent asks something or is done, also while the app is closed.
+**Notifications** say on a phone when an agent asks something, is done or [has worked for hours](sessions.md#agents-that-work-for-long) without you, also
+while the app is closed.
 
 - **On an iPhone**, everyone turns them on themselves, in the app under the gear, **Notifications**, **Allow
   Notifications**. It then hears of prompts that were sent from it, and of sessions with **Always Notify**.
@@ -103,10 +104,16 @@ says nothing, attach the file again. The app has the same words for everything.
   sessions. In the app's settings under **Notifications**, they can choose **Only When It Needs Me** or turn them off,
   and they can mute single sessions. We haven't tried this on a real Android phone yet.
 
+**Whether you hear that an agent has worked for hours** follows the same settings. An iPhone hears of it while its own
+prompt still runs, and always with **Always Notify**. It stays quiet if you sent the prompt from your computer, or if
+the agent only waits for a command that it left in the background. An Android phone with **Only When It Needs Me** stays
+quiet too. If several of your agents reach their hours at the same moment, you get one notification for all of them,
+which opens the first one.
+
 They go through a service of the app's maker, because only that reaches a closed app. The server has to reach
 `opencode-notify-relay.anomalyco.workers.dev` for that. The service can't read them, but it sees which phone gets one,
 when, and your server's internet address. With an Android phone, that is each time that any agent of its person asks
-something or is done, so it shows roughly when they work. If you don't want that, an administrator turns them off for
+something, is done or has worked for hours, so it shows roughly when they work. If you don't want that, an administrator turns them off for
 everyone under **People**. An iPhone then says that a plugin isn't installed, and offers to install it. Ignore that,
 because it would only start an agent that can't help. An Android phone says that the server doesn't support notifications.
 

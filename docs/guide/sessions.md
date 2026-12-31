@@ -88,11 +88,21 @@ The first time, the page says what this means for your sandbox, your other sessi
 OpenCode, and later only what is new. The agent still asks before it uses tools that you share. [The guide for
 OpenCode](opencode.md#let-an-agent-work-without-asking) has the rest.
 
-- **For all new sessions,** open **How your new sessions work** in the menu with your name. When you start a session, you can still choose
+- **For all new sessions,** open **How your sessions work** in the menu with your name. When you start a session, you can still choose
   something else for that one.
 - **If a session asks first although you chose otherwise,** its page says why. Either you haven't read yet what this means on its machine, or an
   administrator turned it off there.
 - **The conversation shows what ran without asking,** also what subagents ran. For very many commands of subagents, only the beginning of each is kept.
+
+## Agents that work for long
+
+If an agent has worked for 4 hours since your last prompt or answer, the list of sessions says **Has worked for 4 hours**, and so does its
+page, next to **Stop**. [OpenCode](opencode.md#agents-that-work-for-long) and your [phone](phone.md#notifications) tell you too. The agent
+goes on.
+
+To hear of it earlier, later or not at all, open **How your sessions work** in the menu with your name. Under **Tell me when an agent works
+for long**, choose from an hour to 24 hours, or **Never**. That counts at once, also for agents at work. The time while an agent waits for
+something isn't counted.
 
 ## Files
 

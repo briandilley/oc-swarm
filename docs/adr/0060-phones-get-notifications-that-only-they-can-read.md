@@ -10,9 +10,10 @@ OpenCodes too, so the app needs nothing from us.
 
 ## What leaves the swarm
 
-One request for each notification, and nothing else. In the box are the session's title, its ID in the app, and one of
-three fixed texts: the agent has a question, is done, or stopped with an error. Nothing of the conversation is in it, and
-no machine, person or name of the swarm. **All boxes have the same size,** so that it tells nothing either.
+One request for each notification, and nothing else. In the box are the session's title, its ID in the app, and one of four fixed texts: the
+agent has a question, is done, stopped with an error, or has worked for some hours ([ADR
+0085](0085-the-server-counts-how-long-agents-work.md)). If several agents reach their hours at the same moment, it says how many. Nothing of
+the conversation is in it, and no machine, person or name of the swarm. **All boxes have the same size,** so that it tells nothing either.
 
 | Who | Learns | Doesn't learn |
 | --- | --- | --- |
@@ -25,7 +26,7 @@ on, because each person also has to allow them in the app.
 
 **With an Android phone, the service learns more.** An iPhone only hears of prompts that were sent from it and of sessions
 that its person picked. An Android phone hears of all of its person's sessions, also of those that they began on a
-computer. So the service sees each time that any of their agents asks something, is done or fails, which comes close to
+computer. So the service sees each time that any of their agents asks something, is done, fails or has worked for hours, which comes close to
 when that person works and how much. It still doesn't learn which of these it was, or in which session. Google learns
 as much as the service about when that phone gets something. This is what the app offers there, and a server
 that quietly sent less would make its settings untrue. People can limit it in the app: only questions, not this session,
@@ -64,9 +65,10 @@ it is exactly that address. It follows no redirects, and reads nothing of an ans
 
 ## They are only hints
 
-Nothing waits for a notification. While the service is busy or away, the server tries again for five minutes. That ends
-at once if the question is answered, the session is deleted, the phone is signed out or an administrator turns them off. At
-most 20 wait for a phone, and it gets at most 20 a minute. After a restart, those that waited are lost.
+Nothing waits for a notification. While the service is busy or away, the server tries again for five minutes. That ends at once if the
+question is answered, the session is deleted, the phone is signed out or an administrator turns them off. At most 20 wait for a phone, and
+it gets at most 20 a minute. After a restart, those that waited are lost, except those about long work. They are saved, and tried again
+until the service took them, for an hour at most, because nothing else would bring them back.
 
 ## What is saved
 

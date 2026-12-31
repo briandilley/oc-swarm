@@ -168,6 +168,8 @@ _Avoid_: Paused, suspended, hibernated
 
 **Working without asking**: What a **Session**'s owner can choose for its **Agent**, or for all their new **Sessions**. The server then answers in their place, but not about **Shared tools**. An administrator can turn it off for a **Machine**. Without it, the **Agent** asks first.
 
+**Long work**: What a **Session**'s owner hears of once its **Agent** has worked for hours without them. It counts from their last prompt or answer, and only while the **Agent** works. People choose the hours, or never.
+
 **Shared tool**: A tool of an MCP server on a **User**'s **Device**, such as its browser, that their own **Agents** may use. It runs on the **Device**, or at a web address that the **Device** uses for them, and not in the **Sandbox**, so each **Session** needs an **Approval** first.
 
 **Repository**: The Git repository that a **Session** can start from. The **Sandbox** clones it into the **Session folder** before the **Agent** begins.

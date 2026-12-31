@@ -817,6 +817,9 @@ person in a container, and refuses all others. `crates/server/src/phones/rules.r
 sends never get there, because the server keeps them for their prompt itself. See
 [ADR 0056](adr/0056-phones-only-reach-a-list-of-an-opencodes-routes.md).
 
+Once a minute, the server adds a minute to each session whose agent is at work (`long_work.rs`). When that reaches the hours that its owner
+chose, devices, the web page and phones say so. See [ADR 0085](adr/0085-the-server-counts-how-long-agents-work.md).
+
 The server also sends notifications to those phones, through a service of the app's maker that can't read them. See
 [ADR 0060](adr/0060-phones-get-notifications-that-only-they-can-read.md).
 
@@ -979,6 +982,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Agent daemons run like sandboxes](adr/0015-agent-daemons-run-like-sandboxes.md)
 - [Agents ask before they run commands](adr/0016-agents-ask-before-they-run-commands.md)
 - [The server answers for agents that work without asking](adr/0074-the-server-answers-for-agents-that-work-without-asking.md)
+- [The server counts how long agents work](adr/0085-the-server-counts-how-long-agents-work.md)
 - [Devices sign in with a code and use only what is listed](adr/0017-devices-sign-in-with-a-code.md)
 - [Changes are compared with a copy in the daemon](adr/0018-compare-changes-with-a-copy-in-the-daemon.md)
 - [Virtual machines are small and have one connection](adr/0019-small-virtual-machines-with-one-connection.md)
