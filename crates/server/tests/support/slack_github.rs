@@ -16,7 +16,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, post, put},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
@@ -53,6 +53,12 @@ pub struct Known {
     /// Which repository each is for, and what it may do.
     logins: HashMap<String, (Vec<i64>, Value)>,
     pub pull_requests: Vec<Value>,
+    /// Of the main branch.
+    pub rules: Vec<Value>,
+    /// What it says to the next tries to merge, instead of doing it.
+    pub refusals: Vec<(StatusCode, &'static str)>,
+    /// Whether it can't show any pull request.
+    pub is_away: bool,
 }
 
 impl Shared {
@@ -112,7 +118,16 @@ impl SlackGitHub {
             .route("/api/repositories/{id}", get(repository))
             .route("/api/users/{name}", get(user))
             .route("/api/repos/{owner}/{name}/pulls", get(pulls).post(propose))
-            .route("/api/repos/{owner}/{name}/pulls/{number}", patch(change))
+            .route(
+                "/api/repos/{owner}/{name}/pulls/{number}",
+                get(pull).patch(change),
+            )
+            .route("/api/repos/{owner}/{name}/pulls/{number}/merge", put(merge))
+            .route(
+                "/api/repos/{owner}/{name}/rules/branches/{branch}",
+                get(rules),
+            )
+            .route("/api/graphql", post(end_draft))
             .with_state(shared.clone())
             .merge(router);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -211,7 +226,8 @@ async fn login(
 
 fn shown((id, name): &(i64, String)) -> Value {
     json!({
-        "id": id, "full_name": name, "private": true, "default_branch": "main", "archived": false
+        "id": id, "full_name": name, "private": true, "default_branch": "main", "archived": false,
+        "allow_merge_commit": true, "allow_squash_merge": true
     })
 }
 
@@ -261,7 +277,7 @@ async fn pulls(
     }
     let is_asked = |one: &&Value| {
         let head = format!("{owner}:{}", one["head"]["ref"].as_str().unwrap());
-        one["repository"] == repository && query["head"] == head
+        one["repository"] == repository && query["head"] == head && one["state"] == "open"
     };
     let found: Vec<&Value> = known.pull_requests.iter().filter(is_asked).collect();
     Json(json!(found)).into_response()
@@ -278,11 +294,116 @@ async fn propose(
     if !may_propose(&known, &headers, &repository) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let id = known
+        .repositories
+        .iter()
+        .find(|(_, name)| *name == repository);
+    new["head"] = json!({
+        "ref": new["head"], "sha": "abc123", "repo": { "id": id.unwrap().0 }
+    });
     new["repository"] = repository.into();
-    new["head"] = json!({ "ref": new["head"] });
+    new["base"] = json!({ "ref": new["base"] });
+    new["state"] = "open".into();
+    new["merged"] = false.into();
+    new["mergeable"] = Value::Null;
+    new["node_id"] = format!("PR_{}", known.pull_requests.len() + 1).into();
     new["number"] = json!(known.pull_requests.len() + 1);
     known.pull_requests.push(new.clone());
     (StatusCode::CREATED, Json(new)).into_response()
+}
+
+async fn rules(
+    State(shared): State<Shared>,
+    Path((owner, name, branch)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let known = shared.lock();
+    if branch != "main"
+        || !known.may(
+            bearer(&headers),
+            &format!("{owner}/{name}"),
+            "metadata",
+            "read",
+        )
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(json!(known.rules)).into_response()
+}
+
+async fn pull(
+    State(shared): State<Shared>,
+    Path((owner, name, number)): Path<(String, String, usize)>,
+    headers: HeaderMap,
+) -> Response {
+    let known = shared.lock();
+    if known.is_away {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    if !may_propose(&known, &headers, &format!("{owner}/{name}")) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(known.pull_requests[number - 1].clone()).into_response()
+}
+
+/// Like GitHub, it says 200 also when it refuses.
+async fn end_draft(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    Json(ask): Json<Value>,
+) -> Json<Value> {
+    let query = ask["query"].as_str().unwrap();
+    assert!(query.contains("markPullRequestReadyForReview"), "{query}");
+    let mut known = shared.lock();
+    let wanted = &ask["variables"]["id"];
+    let at = known
+        .pull_requests
+        .iter()
+        .position(|one| one["node_id"] == *wanted);
+    let at = at.unwrap();
+    let repository = known.pull_requests[at]["repository"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    if !may_propose(&known, &headers, &repository) {
+        return Json(json!({ "errors": [{ "message": "Resource not accessible" }] }));
+    }
+    known.pull_requests[at]["draft"] = false.into();
+    let ready = json!({ "pullRequest": { "isDraft": false } });
+    Json(json!({ "data": { "markPullRequestReadyForReview": ready } }))
+}
+
+async fn merge(
+    State(shared): State<Shared>,
+    Path((owner, name, number)): Path<(String, String, usize)>,
+    headers: HeaderMap,
+    Json(ask): Json<Value>,
+) -> Response {
+    let mut known = shared.lock();
+    if !known.may(
+        bearer(&headers),
+        &format!("{owner}/{name}"),
+        "contents",
+        "write",
+    ) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !known.refusals.is_empty() {
+        let (status, why) = known.refusals.remove(0);
+        return (status, Json(json!({ "message": why }))).into_response();
+    }
+    let one = &mut known.pull_requests[number - 1];
+    if one["draft"] == true {
+        let why = json!({ "message": "Pull Request is still a draft" });
+        return (StatusCode::METHOD_NOT_ALLOWED, Json(why)).into_response();
+    }
+    assert_eq!(
+        (&ask["sha"], &ask["merge_method"]),
+        (&one["head"]["sha"], &json!("squash"))
+    );
+    one["merged"] = true.into();
+    one["state"] = "closed".into();
+    Json(json!({ "merged": true })).into_response()
 }
 
 async fn change(

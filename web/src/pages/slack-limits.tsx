@@ -1,10 +1,11 @@
-import { Alert, Button, Group, NumberInput, Radio, Stack, Switch, Text } from "@mantine/core"
+import { Alert, Button, Group, NumberInput, Stack, Switch, Text } from "@mantine/core"
 import { modals } from "@mantine/modals"
 import { useState } from "react"
 
 import { amount } from "../../../plugin/src/used"
 import { request, type SlackBot, type SlackChannelOn, type SlackChosen, type SlackPerson, type SlackSettings, useApi, useChange } from "../api"
 import { Loaded, openForm, Section } from "../parts"
+import { CodeField } from "./slack-code"
 import { type Choice, CommandsField, ModelChoice, useModels, WhoField } from "./slack"
 
 /** The server takes no more than this. */
@@ -145,15 +146,10 @@ function Settings({ bot, channel, chosen }: { bot: SlackBot; channel: string; ch
           <>
             <TokensField label="Tokens in a day" value={draft.dailyTokens} change={(dailyTokens) => change({ dailyTokens })} />
             <WhoField label="Give it work and stop it" who={draft.workFor} change={(workFor) => change({ workFor })} people={people.data} />
-            <WhoField label="Allow commands, if it asks" who={draft.allowFor} change={(allowFor) => change({ allowFor })} people={people.data} />
+            <WhoField label="Allow commands and merges, if it asks" who={draft.allowFor} change={(allowFor) => change({ allowFor })} people={people.data} />
             <CommandsField label="Commands" commands={draft.commands} change={(commands) => change({ commands })} list={list} changeList={setList} />
             {bot.github && (
-              <Radio.Group label="What agents may do at GitHub" value={draft.code} onChange={(code) => change({ code: code as SlackBot["code"] })}>
-                <Stack gap={6} mt={6}>
-                  <Radio value="pull_requests" label="Open pull requests" />
-                  <Radio value="read" label="Only read" />
-                </Stack>
-              </Radio.Group>
+              <CodeField code={draft.code} change={(code) => change({ code })} />
             )}
           </>
         )}

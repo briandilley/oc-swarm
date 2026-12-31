@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{
     Bot, NO_ACCESS, Place, SlackBot,
-    client::{ALLOW, ALLOW_ALL, Failure, REFUSE, STOP},
+    client::{ALLOW, ALLOW_ALL, DONT_MERGE, Failure, MERGE, REFUSE, STOP},
     files::Attached,
     limits::USED_UP,
     note,
@@ -60,6 +60,14 @@ enum Handled {
     Refused(String),
     /// Nobody has to hear anything.
     Ignored,
+}
+
+/// What a button in a message is for.
+enum Button {
+    Stop,
+    Answer(Answer),
+    /// Whether to merge.
+    Merge(bool),
 }
 
 impl SlackBot {
@@ -466,16 +474,18 @@ impl SlackBot {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         let mut actions = what["actions"].as_array().into_iter().flatten();
         let pressed = actions.find_map(|action| {
-            let answer = match action["action_id"].as_str()? {
-                STOP => None,
-                ALLOW => Some(Answer::Once),
-                ALLOW_ALL => Some(Answer::Session),
-                REFUSE => Some(Answer::Refuse),
+            let button = match action["action_id"].as_str()? {
+                STOP => Button::Stop,
+                ALLOW => Button::Answer(Answer::Once),
+                ALLOW_ALL => Button::Answer(Answer::Session),
+                REFUSE => Button::Answer(Answer::Refuse),
+                MERGE => Button::Merge(true),
+                DONT_MERGE => Button::Merge(false),
                 _ => return None,
             };
-            Some((answer, action["value"].as_str()?.parse::<Uuid>().ok()?))
+            Some((button, action["value"].as_str()?.parse::<Uuid>().ok()?))
         });
-        let Some((answer, id)) = pressed else {
+        let Some((button, id)) = pressed else {
             return;
         };
         let (channel, by) = (text(&what["channel"]["id"]), text(&what["user"]["id"]));
@@ -486,9 +496,10 @@ impl SlackBot {
         }
         let this = self.clone();
         tokio::spawn(async move {
-            let done = match answer {
-                None => this.stop_for(id, &channel, &by).await,
-                Some(answer) => this.clicked(id, answer, &(channel, thread), &by).await,
+            let done = match button {
+                Button::Stop => this.stop_for(id, &channel, &by).await,
+                Button::Answer(answer) => this.clicked(id, answer, &(channel, thread), &by).await,
+                Button::Merge(yes) => this.decided(id, yes, &(channel, thread), &by).await,
             };
             if let Err(error) = done {
                 let error = format!("{error:#}");

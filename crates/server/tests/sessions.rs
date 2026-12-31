@@ -277,7 +277,9 @@ async fn answer(
             let (path, content) = rest.split_once(' ').unwrap();
             json!({ "path": path, "content": content })
         }
-        "open_repository" | "pull_request" => serde_json::from_str(rest).unwrap(),
+        "open_repository" | "pull_request" | "merge_pull_request" => {
+            serde_json::from_str(rest).unwrap()
+        }
         other if other.starts_with("shared_") || other.starts_with("team_") => {
             serde_json::from_str(rest).unwrap()
         }

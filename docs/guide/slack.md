@@ -116,10 +116,11 @@ Under **What agents may do**, you choose between:
 
 | | |
 | --- | --- |
+| **Merge too** | The same as below, and agents can also ask the thread to [merge](#let-it-merge) their own pull request |
 | **Open pull requests** | Each thread can push one branch of its own in each repository, such as `swarm/fix-the-total-3f2a1c`. It can't push to others, delete any, add tags or merge. The bot starts out like this |
 | **Only read** | Agents can look at the code, and change only their copy |
 
-Both count at once, also for threads that are at work. Only a push that is already on its way to GitHub still gets there.
+A change counts at once, also for threads that are at work. Only a push or a merge that is already on its way to GitHub still gets there.
 
 - **Pull requests** come from the app and begin as drafts, with a link to the thread. In a public repository they only say that they came from Slack, because the link has the name of your workspace. On GitHub's free plans, private repositories have no drafts, so there they are
   ordinary ones. If someone writes in the thread again, the agent goes on with the same branch and pull request, also after its sandbox was deleted.
@@ -133,6 +134,39 @@ Both count at once, also for threads that are at work. Only a push that is alrea
 - **Change its access at GitHub** leads to the app's own page there. For repositories of another organization, you would need another app, and a swarm's bot has one.
 
 To end all of that, press **Disconnect GitHub**, and then follow the link to delete the app at GitHub too.
+
+### Let it merge
+
+With **Merge too**, someone in the thread can write "merge it". The bot then asks the thread, and merges only once someone presses **Merge**. It starts out off.
+
+```mermaid
+flowchart TD
+  asks["Someone in the thread asks<br/>the agent to merge"] --> may{"Is Merge too chosen, and is it<br/>the thread's own pull request?"}
+  may -->|"no"| refused["The agent hears why not"]
+  may -->|"yes"| question["The thread shows the pull request<br/>and its last commit, with two buttons"]
+  question -->|"Don't merge"| not["Nothing is merged"]
+  question -->|"Merge"| same{"Is that still<br/>the last commit?"}
+  same -->|"no"| again["Nothing is merged.<br/>Someone has to ask again"]
+  same -->|"yes"| rules{"Do GitHub's rules for<br/>the branch allow it?"}
+  rules -->|"no"| why["Nothing is merged,<br/>and the thread hears why"]
+  rules -->|"yes"| merged["Merged"]
+```
+
+- **It asks before each merge,** also with **Never ask** under **Commands**, and also if someone just wrote "merge it". So what an agent reads can't trick it into a merge.
+- **A yes counts for one commit.** If something is pushed after the question, someone has to ask for the merge again.
+- **Whoever can allow commands can also press Merge,** also without access at GitHub. That is everyone in the channel, unless you choose **Certain people** for
+  **Allow commands and merges, if it asks** under **People**. The message then says who it was.
+- **Have GitHub look too.** Protect the branch there, so that someone has to look at the code: require a review, choose "Dismiss stale pull request approvals when new commits are pushed",
+  and don't let the bot's app bypass that. Passing checks are good to require too, but alone they don't stop a tricked agent, because it can
+  change the tests. Without any rule, GitHub also merges while checks run or after they failed.
+- **Private repositories on GitHub's free plans can't have such rules.** There, whoever presses **Merge** is the only one who looks.
+- It only merges into the repository's main branch, in the first of these ways that the repository and its rulesets allow: a merge commit, squash, or rebase. If an older branch protection
+  requires a linear history, turn off merge commits in the repository's settings.
+- It can't use a merge queue.
+- The agent doesn't hear what someone pressed. Write in the thread if it should go on.
+- If GitHub refuses after the draft has ended, the pull request stays open for review.
+
+To allow it in one channel only, choose it in that [channel's own settings](#give-a-channel-its-own-settings).
 
 ## Have it ask before commands
 
@@ -155,7 +189,7 @@ flowchart TD
 ```
 
 The first click counts, and the message then says whose it was. Everyone in the channel can answer, unless you choose **Certain people** for
-**Allow commands, if it asks** under **People**. The question then mentions the first five of them.
+**Allow commands and merges, if it asks** under **People**. The question then mentions the first five of them.
 Whoever answers has to be in the channel.
 
 - **On the list,** enter how commands begin, one on each line. `npm test` also covers `npm test -- --watch`, but not `npm test; ls`, because that is

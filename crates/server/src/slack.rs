@@ -5,6 +5,7 @@ pub mod client;
 pub mod code;
 mod files;
 pub mod limits;
+mod merging;
 mod messages;
 pub mod questions;
 mod socket;
@@ -13,7 +14,7 @@ mod threads;
 mod watch;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
@@ -76,6 +77,8 @@ pub struct Parts {
     joined: Notify,
     /// Held while a click becomes an answer, until it is noted whose it was.
     clicks: Turn<()>,
+    /// The questions about a merge that a click is answering right now.
+    merging: Mutex<HashSet<Uuid>>,
     /// Says that nobody may work in a channel any more.
     closed: Notify,
     /// How many threads get their messages handled at once.
@@ -230,6 +233,7 @@ impl SlackBot {
             happened: Notify::new(),
             joined: Notify::new(),
             clicks: Turn::default(),
+            merging: Mutex::default(),
             closed: Notify::new(),
             room: Arc::new(Semaphore::new(MOST_AT_ONCE)),
             fetching: Semaphore::new(MOST_UPLOADS),
@@ -487,7 +491,8 @@ impl SlackBot {
         let sandboxes = deleted_sandboxes(&mut change, user).await?;
         let working: Vec<(String, String)> = sqlx::query_as(
             "SELECT channel, status FROM slack_threads WHERE status IS NOT NULL
-             UNION ALL SELECT channel, message FROM slack_questions WHERE message IS NOT NULL",
+             UNION ALL SELECT channel, message FROM slack_questions WHERE message IS NOT NULL
+             UNION ALL SELECT channel, message FROM slack_merges WHERE message IS NOT NULL",
         )
         .fetch_all(&mut *change)
         .await?;
