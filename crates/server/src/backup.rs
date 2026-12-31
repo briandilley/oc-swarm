@@ -243,6 +243,8 @@ pub async fn finish(pool: &PgPool, vault: Arc<Vault>, made: &str) -> anyhow::Res
         // Someone may have used or ended these since.
         "DELETE FROM bot_codes",
         "DELETE FROM bot_app_steps",
+        // Bots would answer everything since the backup once more.
+        "UPDATE bots SET got_to = NULL",
         // Nobody knows what they heard since, or whether anyone wrote there.
         "UPDATE bot_threads SET status = NULL, note = NULL, warned_at = NULL, used_at = now(),
              quiet = session_id IS NOT NULL",

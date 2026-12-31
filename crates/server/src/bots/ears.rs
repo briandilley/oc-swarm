@@ -19,6 +19,9 @@ use super::{
 /// How often to look for a change if nobody says so.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 
+/// How many conversations are read after a service was away for long. The newest count.
+const MOST_CONVERSATIONS: i64 = 300;
+
 /// Where a service says what happened to one bot.
 #[derive(Clone)]
 pub struct Ears {
@@ -73,10 +76,6 @@ impl Ears {
     }
 
     /// Up to where the server knows what happened, as the service itself noted it.
-    #[expect(
-        dead_code,
-        reason = "Slack sends again what nobody took, but Discord needs this"
-    )]
     pub async fn got_to(&self) -> sqlx::Result<Option<String>> {
         sqlx::query_scalar("SELECT got_to FROM bots WHERE id = $1")
             .bind(self.bot.user.user_id)
@@ -84,7 +83,6 @@ impl Ears {
             .await
     }
 
-    #[expect(dead_code, reason = "the same")]
     pub async fn note_got_to(&self, place: &str) -> sqlx::Result<()> {
         sqlx::query("UPDATE bots SET got_to = $2 WHERE id = $1")
             .bind(self.bot.user.user_id)
@@ -92,6 +90,25 @@ impl Ears {
             .execute(&self.bots.pool)
             .await?;
         Ok(())
+    }
+
+    /// The channels of all conversations that someone may have written in since the server last heard of them, with the
+    /// thread if it isn't a direct message.
+    pub async fn conversations(&self) -> sqlx::Result<Vec<(String, Option<String>)>> {
+        sqlx::query_as(
+            "SELECT channel, thread FROM (
+                 SELECT channel, CASE WHEN NOT direct THEN thread END AS thread, max(used_at) AS last
+                     FROM bot_threads
+                     -- Services end threads that nobody uses for a week.
+                     WHERE bot = $1 AND (direct OR used_at > now() - interval '9 days') GROUP BY 1, 2
+                 UNION ALL SELECT channel, NULL, max(received_at) FROM bot_messages
+                     WHERE bot = $1 AND direct GROUP BY 1) x
+             GROUP BY 1, 2 ORDER BY max(last) DESC LIMIT $2",
+        )
+        .bind(self.bot.user.user_id)
+        .bind(MOST_CONVERSATIONS)
+        .fetch_all(&self.bots.pool)
+        .await
     }
 
     /// Keeps a message if it is for the bot. The service may send the same one again.

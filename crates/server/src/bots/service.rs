@@ -14,7 +14,7 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Ears, slack::Slack};
+use super::{Ears, discord::Discord, slack::Slack};
 use crate::{sessions::Answer as Choice, vault::Secret};
 
 /// How soon to try again after a service refused what a bot signs in with.
@@ -28,23 +28,27 @@ pub type Soon<'a, T> = BoxFuture<'a, T>;
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Kind {
     Slack,
+    Discord,
 }
 
 /// All services, each once for the whole server.
 pub struct Services {
     slack: Slack,
+    discord: Discord,
 }
 
 impl Services {
     pub fn new() -> anyhow::Result<Self> {
         Ok(Self {
             slack: Slack::new()?,
+            discord: Discord::new()?,
         })
     }
 
     pub fn get(&self, kind: Kind) -> &dyn Service {
         match kind {
             Kind::Slack => &self.slack,
+            Kind::Discord => &self.discord,
         }
     }
 }
@@ -414,6 +418,8 @@ impl Limits {
 #[derive(Default)]
 pub struct Refusals {
     all: Mutex<HashMap<u64, Refusal>>,
+    /// Whether to only ask again after someone entered the secret anew.
+    for_good: bool,
     /// So that nothing about a secret can be found out from what is in here.
     keys: RandomState,
 }
@@ -422,16 +428,25 @@ pub struct Refusals {
 pub struct Refusal {
     pub why: String,
     since: Instant,
+    for_good: bool,
 }
 
 impl Refusal {
     /// Whether asking again now is of no use.
     pub fn holds_off(&self) -> bool {
-        self.since.elapsed() < HOLD_OFF
+        self.for_good || self.since.elapsed() < HOLD_OFF
     }
 }
 
 impl Refusals {
+    /// For a service that punishes everyone who asks again with what it refused.
+    pub fn for_good() -> Self {
+        Self {
+            for_good: true,
+            ..Self::default()
+        }
+    }
+
     fn all(&self) -> MutexGuard<'_, HashMap<u64, Refusal>> {
         self.all.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -441,8 +456,12 @@ impl Refusals {
         let key = self.keys.hash_one(secret.reveal());
         match why {
             Some(why) => {
-                let (why, since) = (why.into(), Instant::now());
-                self.all().insert(key, Refusal { why, since });
+                let refusal = Refusal {
+                    why: why.into(),
+                    since: Instant::now(),
+                    for_good: self.for_good,
+                };
+                self.all().insert(key, refusal);
             }
             None => _ = self.all().remove(&key),
         }

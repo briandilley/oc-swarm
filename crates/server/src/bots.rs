@@ -7,6 +7,7 @@ pub mod administrators;
 pub mod app;
 pub mod code;
 mod conversations;
+mod discord;
 mod ears;
 mod files;
 pub mod guests;
