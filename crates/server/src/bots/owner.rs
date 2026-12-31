@@ -94,7 +94,11 @@ impl Bots {
         said: &Said,
         direct: bool,
     ) -> sqlx::Result<bool> {
-        let written = Code::written_in(&said.text);
+        let mut written = Code::written_in(&said.text);
+        if !direct {
+            // Whoever read it there could send it now. Nothing counts as wrong there, so ordinary words may be in this.
+            written.extend(Code::maybe_in(&said.text));
+        }
         if written.is_empty() {
             return Ok(false);
         }

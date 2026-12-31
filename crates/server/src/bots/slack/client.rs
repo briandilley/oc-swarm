@@ -59,7 +59,8 @@ type List = Option<(Instant, Vec<(String, String)>)>;
 #[derive(Clone)]
 struct Known {
     since: Instant,
-    person: Person,
+    /// Nothing if Slack doesn't know them. Otherwise it would be asked again for each message that names them.
+    person: Option<Person>,
 }
 
 /// Which workspace is asked, and with what.
@@ -448,7 +449,7 @@ impl Slack {
         let person = one.in_home(home);
         let known = Known {
             since,
-            person: person.clone(),
+            person: Some(person.clone()),
         };
         self.known().insert(key, known);
         person
@@ -461,7 +462,14 @@ impl Slack {
         match found.await {
             Ok(one) => Ok(Some(self.keep(by.home, one))),
             Err(Failure::Refused(_)) => {
-                self.known().remove(&(by.home.to_owned(), id.to_owned()));
+                let nobody = Known {
+                    since: Instant::now(),
+                    person: None,
+                };
+                let mut known = self.known();
+                // Anyone can make some up.
+                known.retain(|_, one| one.since.elapsed() <= KNOWN_FOR);
+                known.insert((by.home.to_owned(), id.to_owned()), nobody);
                 Ok(None)
             }
             Err(unclear) => Err(unclear),
@@ -479,7 +487,7 @@ impl Slack {
         let known = self.known();
         let found = ids.iter().filter_map(|id| {
             let one = known.get(&(by.home.to_owned(), id.clone()))?;
-            Some((id.clone(), one.person.clone()))
+            Some((id.clone(), one.person.clone()?))
         });
         Ok(found.collect())
     }

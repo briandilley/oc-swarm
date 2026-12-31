@@ -86,6 +86,8 @@ struct Kept {
     files: HashMap<String, String>,
     /// How often the bot asked for one.
     asked_for_files: usize,
+    /// Each person that someone asked about, every time.
+    asked_about: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -356,6 +358,10 @@ impl Slack {
         .await;
     }
 
+    pub fn asked_about(&self) -> Vec<String> {
+        self.lock().asked_about.clone()
+    }
+
     pub fn acknowledged(&self) -> usize {
         self.lock().acknowledged.len()
     }
@@ -541,7 +547,8 @@ async fn answer(
         }
         "users.info" => {
             let id = field("user");
-            if id == "UNOBODY" {
+            kept.asked_about.push(id.clone());
+            if id.starts_with("UNOBODY") {
                 return refuse("user_not_found");
             }
             json!({ "user": kept.user(&id) })

@@ -333,7 +333,8 @@ async function answer(text) {
     return fail("invalid_request", "API Error: 400 Could not process image", 400)
   // OpenCode puts more above it for subagents, and earlier prompts that got no answer.
   const line = text.trim().split("\n").at(-1)
-  const [, command = "", rest = ""] = /^claude: ([A-Z]+) ?(.*)/.exec(line) ?? []
+  // Bots quote what people write.
+  const [, command = "", rest = ""] = /^(?:> )?claude: ([A-Z]+) ?(.*)/.exec(line) ?? []
   switch (command) {
     case "TOOL": {
       const [, name, input] = /^(\w+) (.*)/.exec(rest)
