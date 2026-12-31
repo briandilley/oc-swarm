@@ -22,6 +22,7 @@ use crate::{
         Bots, Mine,
         code::{Code, Reach},
         guests::{GuestKind, Rights},
+        owner::NewCode,
         questions::Commands,
         service::Kind,
         settings::{Change, Listed, Shown, ToChoose},
@@ -50,6 +51,8 @@ pub fn router() -> Router<App> {
         .route("/bots/{bot}", get(show).patch(change).delete(remove))
         .route("/bots/{bot}/secrets", put(set_secrets))
         .route("/all-bots/{id}/stopped", put(set_stopped))
+        .route("/bots/{bot}/code", post(new_code).delete(drop_code))
+        .route("/bots/{bot}/account", put(confirm_account))
         .route("/bots/{bot}/people", get(people))
         .route("/bots/{bot}/roles", get(roles))
         .route("/bots/{bot}/channels", get(channels))
@@ -273,6 +276,32 @@ struct LookFor {
 async fn to_choose(bots: Bots, mine: Mine, what: ToChoose<'_>) -> Result<Json<Value>, Problem> {
     let found = bots.to_choose(&mine, what).await?;
     Ok(Json(found.map_err(Problem::conflict)?))
+}
+
+async fn new_code(State(bots): State<Bots>, mine: Mine) -> Result<Json<NewCode>, Problem> {
+    let code = bots.new_code(&mine).await?;
+    code.map(Json)
+        .ok_or(Problem::mistake("Connect the bot first."))
+}
+
+async fn drop_code(State(bots): State<Bots>, mine: Mine) -> Result<StatusCode, Problem> {
+    bots.drop_code(&mine).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Account {
+    account: String,
+}
+
+async fn confirm_account(
+    State(bots): State<Bots>,
+    mine: Mine,
+    Body(Account { account }): Body<Account>,
+) -> Result<StatusCode, Problem> {
+    let account = Named { id: account };
+    let saved = bots.confirm_account(&mine, account.id()?).await?;
+    saved.or_problem("bot", "")
 }
 
 async fn people(

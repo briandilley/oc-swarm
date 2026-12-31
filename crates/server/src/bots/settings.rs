@@ -12,6 +12,7 @@ use super::{
     guests::Guest,
     limits::{limit_in_words, why_not_limit},
     lock,
+    owner::Claim,
     questions::{Commands, checked_commands, commands_in_words},
     service::{Choosable, Kind, SecretField, Secrets, Words},
     works_as,
@@ -31,7 +32,7 @@ use crate::{
 const MOST_BOTS: i64 = 20;
 const LONGEST_INSTRUCTIONS: usize = 10_000;
 
-const NO_SECRETS: &str = "Connect the bot first.";
+pub(super) const NO_SECRETS: &str = "Connect the bot first.";
 const NO_ACCESS: &str = "You can't use this machine any more. Choose another one.";
 const NOT_YOURS: &str = "Someone just deleted this bot.";
 
@@ -66,6 +67,9 @@ pub struct Shown {
     has_secrets: bool,
     owner_account: Option<String>,
     owner_account_name: String,
+    /// Who sent the code, until the owner says whether that was them.
+    #[sqlx(skip)]
+    claim: Option<Claim>,
     machine_id: Option<Uuid>,
     ai_connection_id: Option<Uuid>,
     model: String,
@@ -232,6 +236,7 @@ impl Bots {
         shown.service_name = service.name();
         shown.secret_fields = service.secrets();
         shown.setup = service.setup(&shown.name);
+        shown.claim = self.claim(mine).await?;
         shown.guests = self.guests(id).await?;
         shown.repositories = self.chosen(id).await?;
         shown.github = self.show_github(id).await?;

@@ -12,6 +12,7 @@ pub mod limits;
 mod markdown;
 mod merging;
 mod messages;
+pub mod owner;
 mod presence;
 pub mod questions;
 pub mod service;

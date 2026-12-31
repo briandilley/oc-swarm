@@ -48,7 +48,7 @@ pub struct Devices {
 pub struct Code(String);
 
 impl Code {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut code = String::new();
         while code.len() < CODE_LENGTH {
             let mut bytes = [0; 16];
@@ -72,7 +72,17 @@ impl Code {
         format!("{start}-{end}")
     }
 
-    fn hash(&self) -> Vec<u8> {
+    /// All that could be one in a longer text.
+    pub fn written_in(text: &str) -> Vec<Self> {
+        let letters = text.bytes().filter(u8::is_ascii_alphanumeric);
+        let letters: Vec<u8> = letters.map(|one| one.to_ascii_uppercase()).collect();
+        let all = letters.windows(CODE_LENGTH);
+        let all = all.filter(|one| one.iter().all(|letter| LETTERS.contains(letter)));
+        all.map(|one| Self(String::from_utf8_lossy(one).into_owned()))
+            .collect()
+    }
+
+    pub fn hash(&self) -> Vec<u8> {
         Token::received(&self.0).hash()
     }
 }

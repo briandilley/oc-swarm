@@ -357,6 +357,9 @@ impl Bots {
              WHERE NOT EXISTS (SELECT 1 FROM bot_guests
                  WHERE bot = $1 AND kind = 'channel' AND id = $2
                      AND CASE WHEN $3 THEN may_merge ELSE may_allow END)
+                 -- Whoever is there hears everything anyway, and nobody else can be called.
+                 AND NOT EXISTS (SELECT 1 FROM bot_threads
+                     WHERE bot = $1 AND channel = $2 AND direct)
              ORDER BY position, id",
         )
         .bind(place.bot)
