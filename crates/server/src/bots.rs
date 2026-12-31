@@ -239,6 +239,12 @@ impl Bots {
         &self.sessions.sandboxes.hosts
     }
 
+    /// After a change of whom bots work for, or what for. What works may have to stop, also in the middle of an answer.
+    fn say_closed(&self) {
+        self.closed.notify_one();
+        self.hosts().say_changed();
+    }
+
     fn service(&self, kind: Kind) -> &dyn Service {
         self.services.get(kind)
     }

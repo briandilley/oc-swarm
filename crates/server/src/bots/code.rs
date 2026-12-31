@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use swarm_protocol::{MODELS_PORT, v1::Run};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
-    time::{sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
 
@@ -39,7 +39,7 @@ use crate::{
         bot::{BotRepository, May, NoPullRequest, Proposal, address_of},
     },
     hosts::Saved,
-    lasting::lost,
+    lasting::{lost, until_lost},
     repositories::explain,
     sandboxes::Denied,
     sharing::{Offer, Returned},
@@ -324,6 +324,7 @@ impl Bots {
             .record(&mut *change)
             .await?;
         change.commit().await?;
+        self.hosts().say_changed();
         Ok(Saved::Done)
     }
 
@@ -363,6 +364,7 @@ impl Bots {
         let detail = format!("Repositories of a channel: {}", chosen.rows_affected());
         self.changed_by(mine, &detail).record(&mut *change).await?;
         change.commit().await?;
+        self.hosts().say_changed();
         Ok(Saved::Done)
     }
 
@@ -1021,12 +1023,7 @@ impl Bots {
             ));
         }
         let kind = given.headers().get(header::CONTENT_TYPE).cloned();
-        let parts = passing.give(given, place);
-        let parts = stream::unfold(parts, |mut parts| async {
-            let part = parts.recv().await?;
-            Some((part, parts))
-        });
-        let mut answer = Body::from_stream(parts).into_response();
+        let mut answer = Body::from_stream(passing.give(given, place)).into_response();
         if let Some(kind) = kind {
             answer.headers_mut().insert(header::CONTENT_TYPE, kind);
         }
@@ -1136,7 +1133,11 @@ impl Passing {
         }
     }
 
-    fn give(self, given: reqwest::Response, place: Places) -> mpsc::Receiver<io::Result<Bytes>> {
+    fn give(
+        self,
+        given: reqwest::Response,
+        place: Places,
+    ) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
         let parts = stream::unfold(given, |mut given| async {
             let part = given.chunk().await.transpose()?;
             Some((part, given))
@@ -1192,39 +1193,52 @@ fn hold_back(
     take
 }
 
-/// Passes an answer on, and keeps its place until that is over. Nothing in here waits for a sandbox that takes
-/// nothing.
+/// The parts of an answer for a sandbox, until all are there or the thread may not go on. It keeps its place until
+/// then, and loses the rest if the sandbox takes nothing. What ended early never looks like all of it.
 fn pass_on<E: Into<Box<dyn std::error::Error + Send + Sync>> + Send>(
     parts: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     mut is_allowed: watch::Receiver<bool>,
     place: Places,
-) -> mpsc::Receiver<io::Result<Bytes>> {
-    let (give, take) = mpsc::channel(1);
-    tokio::spawn(async move {
-        let _place = place;
-        let work = async {
-            let mut parts = std::pin::pin!(parts);
-            while let Some(part) = parts.next().await {
-                let part = part.map_err(io::Error::other);
-                let is_broken = part.is_err();
-                let sent = timeout(TAKES_NOTHING, give.send(part)).await;
-                if is_broken || !matches!(sent, Ok(Ok(()))) {
-                    // Otherwise this could look like all of it.
-                    let _ = give.try_send(Err(io::Error::other("the answer ended early")));
-                    return;
+) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
+    // Since when a part waits for the sandbox. Nothing does while GitHub is slow.
+    let waits = Arc::new(watch::Sender::new(None));
+    let mut looks = waits.subscribe();
+    let keeps = waits.clone();
+    let ends = async move {
+        let takes_nothing = async {
+            loop {
+                let since: Option<Instant> = *looks.borrow_and_update();
+                let too_long = async {
+                    match since {
+                        Some(since) => sleep_until(since + TAKES_NOTHING).await,
+                        None => pending().await,
+                    }
+                };
+                tokio::select! {
+                    // Never fails, because `keeps` is there.
+                    _ = looks.changed() => {}
+                    () = too_long => return,
                 }
             }
         };
-        tokio::select! {
-            () = give.closed() => {}
+        let why = tokio::select! {
             // Also if nobody could look for a while.
-            _ = is_allowed.wait_for(|is_allowed| !is_allowed) => {
-                let _ = give.try_send(Err(not_any_more()));
-            }
-            () = work => {}
-        }
+            _ = is_allowed.wait_for(|is_allowed| !is_allowed) => not_any_more(),
+            () = takes_nothing => io::Error::other("the sandbox took nothing"),
+        };
+        drop(keeps);
+        Some(Err(why))
+    };
+    let parts = stream::unfold(Some((Box::pin(parts), place, waits)), async |state| {
+        let (mut parts, place, waits) = state?;
+        waits.send_replace(None);
+        let part = parts.next().await;
+        waits.send_replace(Some(Instant::now()));
+        let part = part?.map_err(io::Error::other);
+        let goes_on = part.is_ok();
+        Some((part, goes_on.then_some((parts, place, waits))))
     });
-    take
+    until_lost(parts, ends)
 }
 
 fn not_any_more() -> io::Error {
@@ -1535,25 +1549,42 @@ mod tests {
         let place = || place_in(&places);
         let (say, is_allowed) = watch::channel(true);
 
-        let mut taken = pass_on(parts(), is_allowed.clone(), place());
+        let mut taken = Box::pin(pass_on(parts(), is_allowed.clone(), place()));
         for _ in 0..3 {
             // Slow is fine.
             sleep(TAKES_NOTHING / 2).await;
-            assert_eq!(taken.recv().await.unwrap().unwrap(), "more");
+            assert_eq!(taken.next().await.unwrap().unwrap(), "more");
         }
         assert_eq!(places.available_permits(), 0);
         sleep(TAKES_NOTHING * 2).await;
         assert_eq!(places.available_permits(), 1);
+        // Once it goes on, it hears that this isn't all.
+        assert!(taken.next().await.unwrap().is_err());
+        assert!(taken.next().await.is_none());
+
+        // GitHub may take longer than that.
+        let slow = stream::once(async {
+            sleep(TAKES_NOTHING * 3).await;
+            Ok::<_, io::Error>(part("late"))
+        });
+        let mut late = Box::pin(pass_on(slow, is_allowed.clone(), place()));
+        assert_eq!(late.next().await.unwrap().unwrap(), "late");
+        assert!(late.next().await.is_none());
 
         // The same as soon as nobody listens, or the thread may not go on.
         let taken = pass_on(parts(), is_allowed.clone(), place());
         drop(taken);
         sleep(Duration::from_millis(1)).await;
         assert_eq!(places.available_permits(), 1);
-        let _taken = pass_on(parts(), is_allowed, place());
+        let mut taken = Box::pin(pass_on(parts(), is_allowed, place()));
+        assert_eq!(taken.next().await.unwrap().unwrap(), "more");
+        sleep(Duration::from_millis(1)).await;
         say.send_replace(false);
         sleep(Duration::from_millis(1)).await;
         assert_eq!(places.available_permits(), 1);
+        // Not even the part that waited.
+        assert!(taken.next().await.unwrap().is_err());
+        assert!(taken.next().await.is_none());
     }
 
     #[tokio::test]
@@ -1563,15 +1594,15 @@ mod tests {
         // While this is there, the thread may go on.
         let (_say, is_allowed) = watch::channel(true);
         let parts = [Ok(part("half")), Err(io::Error::other("lost"))];
-        let mut taken = pass_on(stream::iter(parts), is_allowed.clone(), place());
-        assert_eq!(taken.recv().await.unwrap().unwrap(), "half");
-        assert!(taken.recv().await.unwrap().is_err());
+        let mut taken = Box::pin(pass_on(stream::iter(parts), is_allowed.clone(), place()));
+        assert_eq!(taken.next().await.unwrap().unwrap(), "half");
+        assert!(taken.next().await.unwrap().is_err());
         drop(taken);
         sleep(Duration::from_millis(100)).await;
         let whole = [Ok::<_, io::Error>(part("whole"))];
-        let mut taken = pass_on(stream::iter(whole), is_allowed, place());
-        assert_eq!(taken.recv().await.unwrap().unwrap(), "whole");
-        assert!(taken.recv().await.is_none());
+        let mut taken = Box::pin(pass_on(stream::iter(whole), is_allowed, place()));
+        assert_eq!(taken.next().await.unwrap().unwrap(), "whole");
+        assert!(taken.next().await.is_none());
     }
 
     const OLD: &str = "1111111111111111111111111111111111111111";

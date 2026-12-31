@@ -203,7 +203,7 @@ impl Bots {
         self.changed_by(mine, detail).record(&mut *change).await?;
         change.commit().await?;
         // What works may have to stop.
-        self.closed.notify_one();
+        self.say_closed();
         Ok(Saved::Done)
     }
 
@@ -271,7 +271,7 @@ impl Bots {
         };
         self.changed_by(mine, detail).record(&mut *change).await?;
         change.commit().await?;
-        self.closed.notify_one();
+        self.say_closed();
         Ok(Saved::Done)
     }
 

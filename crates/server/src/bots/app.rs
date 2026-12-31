@@ -525,6 +525,7 @@ impl Bots {
             .await?;
         change.commit().await?;
         self.forget_logins(mine.bot());
+        self.hosts().say_changed();
         Ok(Saved::Done)
     }
 

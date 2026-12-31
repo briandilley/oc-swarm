@@ -808,6 +808,7 @@ sequenceDiagram
 Each bot is a row in `users` that nobody can sign in as, and a row in `bots` that says whose it is and what they chose. `bot_guests` has who may talk to it besides its owner. `bot_threads` says which session a thread has,
 which message shows its state, and up to which entry of the history the thread has heard everything. `bot_messages` holds what waits for a session. Three views decide what goes on: `working_bots` has the bots that
 may work at all, `runners` the machines that they can use, and `closed_bot_threads` the threads whose work has to end.
+When an owner changes one of these, `say_closed` ends running work, and also what goes to a sandbox in parts. A thread gets no further part of an answer either.
 
 ```mermaid
 flowchart LR

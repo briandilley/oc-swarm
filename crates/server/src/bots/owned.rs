@@ -371,6 +371,9 @@ impl Bots {
         for (prompt, text, had) in written {
             let parts = self.of(bot).parts(&text).into_iter();
             for part in parts.skip(usize::try_from(had).unwrap_or_default()) {
+                if self.closed(place).await? != Some(None) {
+                    return Ok(());
+                }
                 if let Err(why) = self.post_formed(bot, place, part, None).await? {
                     let service = self.of(bot).name();
                     self.has_trouble(
