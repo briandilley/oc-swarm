@@ -11,7 +11,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
 };
 
 use bytes::Bytes;
@@ -22,7 +22,7 @@ use tokio::{
         AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter, ReadBuf, copy, join, split,
     },
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
-    task::JoinSet,
+    task::{JoinSet, coop},
 };
 use tokio_util::{
     compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt},
@@ -61,7 +61,14 @@ impl AsyncRead for Stream {
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buffer)
+        // As Tokio's own streams do. Otherwise whoever reads from a fast program would never pause, and no
+        // time limit around it would end that.
+        let pause = ready!(coop::poll_proceed(cx));
+        let read = Pin::new(&mut self.inner).poll_read(cx, buffer);
+        if read.is_ready() {
+            pause.made_progress();
+        }
+        read
     }
 }
 
@@ -830,6 +837,34 @@ mod tests {
         for stream in others {
             all_of(stream).await;
         }
+    }
+
+    /// Or a program that sends without an end would keep its reader busy for good, whatever the time limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_pauses_even_if_there_is_always_more() {
+        let (near, far) = duplex(1024);
+        let (opener, work) = connect(near, End::Near(1, 0), refuse);
+        tokio::spawn(work);
+        let (accept, mut accepted) = mpsc::unbounded_channel();
+        let accept = move |stream| {
+            accept.send(stream).unwrap();
+            std::future::ready(())
+        };
+        tokio::spawn(connect(far, End::Far(1, 0), accept).1);
+
+        let mut from = opener.open().await.unwrap();
+        // Empty messages.
+        from.write_all(&[0; 4 * 10_000]).await.unwrap();
+        from.flush().await.unwrap();
+        // Only over once nothing else goes on, so everything has arrived.
+        sleep(Duration::from_secs(1)).await;
+        let mut to = accepted.recv().await.unwrap();
+
+        let other = tokio::spawn(async {});
+        for _ in 0..10_000 {
+            read::<HelperReply>(&mut to).await.unwrap();
+        }
+        assert!(other.is_finished());
     }
 
     /// What nobody has read takes about as much memory as it has bytes, however small its pieces are.
