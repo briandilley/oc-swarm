@@ -1039,7 +1039,7 @@ async fn the_server_only_answers_what_it_may() {
         daemon.say(asks(&id, true, &command));
         daemon.say(settled(&id, "once"));
         // Takes a while on a busy computer.
-        if number % 50 == 49 {
+        if number % 25 == 24 {
             entry("unasked", &id).await;
         }
     }
@@ -1196,8 +1196,9 @@ fn report(id: &str, status: Status, problem: &str) -> SandboxReport {
 async fn a_host_only_speaks_for_its_own_sandboxes() {
     let stage = Stage::new().await;
     let mut tower = stage.stand("Tower", 1).await;
-    let (_attic, machine, mut worker) = stage.host("Attic", 2).await;
     let alex = Busy::new(&stage, &stage.alex, &tower).await;
+    // Only now, because it says nothing before it lies. After 20 seconds of that, it would count as offline.
+    let (_attic, machine, mut worker) = stage.host("Attic", 2).await;
     let theirs = stage.places(&alex.names["session"]).await;
     let own = stage.start(&stage.riley, &machine).await;
     let own = stage.places(&own).await;
