@@ -350,7 +350,10 @@ impl Terminal {
                 () = self.wake.notified() => {}
                 ready = self.screen.readable(), if next.read && !wait => {
                     let Ok(mut ready) = ready else { continue };
-                    match ready.try_io(|screen| read_all(screen.get_ref(), &mut buffer)) {
+                    let read = ready.try_io(|screen| read_all(screen.get_ref(), &mut buffer));
+                    // It may have waited here for hours.
+                    let now = Instant::now();
+                    match read {
                         Ok(Ok(length @ 1..)) => {
                             read_after = lock(&SHARES).after(&self.id, length, now.into()).into();
                             lock(&self.state).add(&buffer[..length], now);
@@ -736,6 +739,10 @@ pub fn enter(command: &[OsString]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
+    use tokio::time::{advance, resume};
+
     use super::*;
 
     fn state(now: Instant) -> State {
@@ -771,6 +778,55 @@ mod tests {
         assert!(!state.next(almost).end);
         assert_eq!(state.next(almost).look_at, start + FORGOTTEN);
         assert!(state.next(start + FORGOTTEN).end);
+    }
+
+    /// A page has as long to show something as if the program had printed all the time.
+    #[tokio::test(start_paused = true)]
+    async fn a_page_stays_when_something_comes_after_a_quiet_time() {
+        let (screen, mut inside) = system::open()
+            .map(|(ours, its)| (ours, File::from(its)))
+            .unwrap();
+        fcntl_setfl(&screen, fcntl_getfl(&screen).unwrap() | OFlags::NONBLOCK).unwrap();
+        let (control, _its_control) = tokio::net::UnixStream::pair().unwrap();
+        let mut program = tokio::process::Command::new("sleep");
+        let program = program.arg("1000").kill_on_drop(true).spawn().unwrap();
+        let start = Instant::now();
+        #[allow(
+            deprecated,
+            reason = "it is only unsafe for types that can change their file"
+        )]
+        let screen = AsyncFd::new(screen).unwrap();
+        let terminal = Arc::new(Terminal {
+            id: String::new(),
+            number: 1,
+            folder: String::new(),
+            screen,
+            state: Mutex::new(State {
+                view: Some(View {
+                    number: 1,
+                    shown: 0,
+                    progress: start,
+                }),
+                ..state(start)
+            }),
+            wake: Notify::new(),
+            changed: watch::Sender::new(()),
+        });
+        let mut changed = terminal.changed.subscribe();
+        let keeping = tokio::spawn(terminal.clone().keep(control, program));
+        tokio::task::yield_now().await;
+        advance(2 * SILENCE).await;
+        // What is printed takes real time.
+        resume();
+        inside.write_all(b"late").unwrap();
+        changed.changed().await.unwrap();
+        sleep(Duration::from_millis(100)).await;
+        {
+            let state = lock(&terminal.state);
+            assert_eq!(state.kept.end(), 4);
+            assert!(state.view.is_some(), "its page is gone");
+        }
+        keeping.abort();
     }
 
     #[test]

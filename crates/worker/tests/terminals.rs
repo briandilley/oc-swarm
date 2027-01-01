@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{pin::pin, time::Duration};
 
 use support::{
     Helper, IMAGE, OUT_OF_MEMORY_TIMEOUT, TestAccounts, TestDocker, TestQemu, account_spec, reply,
@@ -20,10 +20,16 @@ use swarm_worker::{
     backend::{Backend, Folders, Spec},
     qemu::image,
 };
-use tokio::time::{Instant, sleep, timeout};
+use tokio::{
+    select,
+    time::{Instant, sleep, timeout},
+};
 
 const MOST_KEPT: u64 = 512 * 1024;
 const MOST_AHEAD: u64 = 256 * 1024;
+/// What programs have printed and the helper hasn't read yet. Linux 5.15 keeps up to 19,694 bytes of that, measured
+/// with a program that nobody reads. Other versions may keep more.
+const MOST_IN_TERMINAL: u64 = 64 * 1024;
 
 enum Host {
     Docker(Box<TestDocker>),
@@ -233,6 +239,23 @@ impl Page {
                 "{next:?} after {}",
                 self.text
             );
+        }
+    }
+
+    /// Waits for something else. Meanwhile it says like a real page that it showed everything. The helper drops one that
+    /// doesn't for 15 seconds.
+    async fn while_waiting_for<T>(&mut self, other: impl Future<Output = T>) -> T {
+        let mut other = pin!(other);
+        loop {
+            select! {
+                done = &mut other => return done,
+                () = sleep(Duration::from_secs(5)) => {}
+            }
+            self.tell(TerminalInput {
+                shown: u64::MAX,
+                ..Default::default()
+            })
+            .await;
         }
     }
 
@@ -629,10 +652,11 @@ async fn endless_output_waits_for_its_page(sandbox: Sandbox) {
     assert!(page.shown.fresh && page.shown.from > 2_000_000);
     assert_eq!(page.shown.before, b"\x1b[?1h\x1b[?2004h");
     let seen = page.until("done\r\n").await;
-    let length = seen.len() as u64;
-    // The last lines can still be on their way when the file is there.
-    let expected = MOST_KEPT - 100..=MOST_KEPT + 100;
-    assert!(expected.contains(&length), "{length}");
+    assert_eq!(page.shown.old_until - page.shown.from, MOST_KEPT);
+    // The last lines can still be in the terminal when the file is there.
+    let end = page.shown.from + seen.len() as u64;
+    let late = end.saturating_sub(page.shown.old_until);
+    assert!(late <= MOST_IN_TERMINAL, "{late}");
     page.until("$ ").await;
     page.run("true").await;
 }
@@ -769,7 +793,8 @@ async fn running_out_of_memory_ends_only_what_used_it(sandbox: Sandbox) {
     // `tail` keeps a line without an end in its memory.
     page.type_in("x=here; sleep 1000 &\r").await;
     page.until("$ ").await;
-    let (_, errors, code) = sandbox.helper.use_up_memory("tail /dev/zero").await;
+    let used_up = sandbox.helper.use_up_memory("tail /dev/zero");
+    let (_, errors, code) = page.while_waiting_for(used_up).await;
     assert!(errors.contains("ran out of memory"), "{errors}");
     assert_eq!(code, 137);
     assert!(page.run("echo $x").await.starts_with("here\n"));
