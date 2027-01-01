@@ -344,7 +344,7 @@ export class Terminal {
   paste = (text: string) => this.type(`\x1b[200~${text}\x1b[201~`)
 
   enter = () => this.type("\r")
-  /** Presses keys for a question of OpenCode in a remote session, once someone could have read it. */
+  /** Presses keys for a question in a remote session, or for the list of /swarm, once someone could have read it. */
   async answer(...keys: string[]) {
     await sleep(1_200)
     for (const key of keys) await this.type(key)
@@ -393,6 +393,14 @@ export class Terminal {
     await this.type(name)
     const again = (await comes(5_000)) ? "only after typing it again" : "also not after typing it again"
     throw new Error(`OpenCode never offered ${name}, ${again}:\n${before}\n${await this.whyNot().catch(String)}`)
+  }
+
+  /** Chooses something in a list that opens, once its search found that. An empty search shows `hint`. */
+  async pick(title: string, hint: string) {
+    await this.shows(hint)
+    await this.type(title)
+    await this.hides(hint)
+    await this.enter()
   }
 
   async close() {

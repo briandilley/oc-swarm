@@ -1775,7 +1775,7 @@ test("two computers and a browser show the same session, and any of them can con
     await terminal.command("/swarm")
     // Those that need Alex come first, and no other one does.
     await terminal.shows(/Remote agents .*Needs you/)
-    await terminal.enter()
+    await terminal.answer("\r")
     // It is open on both, and one answer counts for both.
     await terminal.shows(/echo first .*Allow once/)
     await terminal.answer("\r")
