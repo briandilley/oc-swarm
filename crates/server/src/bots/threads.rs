@@ -430,6 +430,12 @@ impl Bots {
         let why = match session.session().progress() {
             Progress::Works(problem) => {
                 let Some(message) = row.status else {
+                    // The thread heard how the work ended. The title of a new session can come after that, and a stop
+                    // that ended something has a note.
+                    let only_title = turn.iter().all(|entry| entry["type"] == "title");
+                    if session.session().only_stops() && only_title && row.note.is_none() {
+                        return Ok(());
+                    }
                     // It goes on by itself, for example because a command ended that it left running.
                     let why_not = Words::from("The service doesn't let the bot say so.");
                     if !self.is_said(place, &why_not, REFUSED_FOR)

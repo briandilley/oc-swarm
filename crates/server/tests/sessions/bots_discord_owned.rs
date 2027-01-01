@@ -3,6 +3,7 @@
 
 use super::{
     bots_discord::{Fern, with_roles},
+    bots_owned::stopped_before_its_title,
     shared::Laptop,
     support::discord::{ALEX, BOT, DIRECT, GENERAL, RILEY, TEAM},
     *,
@@ -254,4 +255,14 @@ async fn someone_in_a_direct_message_in_discord_hears_first_that_the_owner_reads
     assert_eq!(discord.answers(DIRECT), expected);
     let told = discord.states(DIRECT).into_iter();
     assert_eq!(told.filter(|one| one == OWNER_READS).count(), 1);
+}
+
+#[tokio::test]
+async fn a_thread_of_discord_hears_only_once_that_its_agent_is_done() {
+    let bot = Fern::new().await;
+    bot.is_known_as(RILEY, "Riley").await;
+    let thread = bot.asks("say: Hello");
+    bot.is_done(&thread).await;
+    stopped_before_its_title(&bot.place, &bot.session().await, None).await;
+    assert_eq!(bot.discord.states(&thread), ["-# Done."]);
 }
