@@ -2330,6 +2330,154 @@ test("a stop also counts for a prompt that is still on its way", async () => {
   assert.deepEqual(readBy(remote), ["One", "Going on"])
 })
 
+/** What leaves before a prompt with a file does. */
+const UPLOAD = "PUT /api/device/prompt-files"
+const aFile = () => [{ uri: inUrl(randomBytes(400_000), "application/zip"), name: "data.zip" }]
+const notSent = (text: string) => `This wasn't sent, because it was stopped before: ${text}`
+/** How often someone reads that. */
+const said = (lines: string[], text: string) => lines.join("\n").split(text).length - 1
+/** As if the agent went on by itself. */
+const goesOnWith = (remote: string, text: string) =>
+  adds(remote, [{ type: "started" }, { type: "text", id: `text_${randomBytes(4).toString("hex")}`, text }, { type: "ended" }])
+
+test("nothing sends a prompt later that Esc stopped before it left, whatever the agent does then", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  // The first waits for its file, and the second for the first.
+  const stops = async (texts: string[]) => {
+    swarm.finishReply = nothing
+    await session.send("Half ... rest")
+    await half()
+    const leaves = cable.hold(UPLOAD)
+    await session.send(texts[0]!, { files: aFile() })
+    const letGo = await leaves
+    for (const text of texts.slice(1)) await session.send(text)
+    await sleep(500)
+    await api("POST", `${session.at}/interrupt`, {})
+    letGo()
+    await becomes(remote, "idle")
+    // Until then, everything counts as the end of what Alex stopped.
+    await sleep(2_000)
+  }
+  await stops(["With a file", "Without one"])
+  goesOnWith(remote, "By itself")
+  const lines = await session.ends(/^Agent: .*By itself$/)
+  for (const text of ["With a file", "Without one"]) assert.equal(said(lines, notSent(text)), 1, lines.join("\n"))
+  assert.deepEqual(readBy(remote), ["One", "Half ... rest"])
+
+  // OpenCode starts again in between, and still has it.
+  await stops(["Before the restart"])
+  laptop.run("service", "restart")
+  await api("GET", `/agent${inFolder()}`)
+  goesOnWith(remote, "After the restart")
+  const later = await session.ends(/^Agent: .*After the restart$/)
+  assert.equal(said(later, notSent("Before the restart")), 1, later.join("\n"))
+  assert.deepEqual(readBy(remote), ["One", "Half ... rest", "Half ... rest"])
+
+  // Nobody hears of it again, and the same words are a new prompt.
+  await session.send("Without one")
+  const last = await session.ends("Agent: Without one")
+  assert.equal(said(last, "This wasn't sent"), 3, last.join("\n"))
+  assert.deepEqual(readBy(remote).slice(3), ["Without one"])
+})
+
+test("what Alex writes at the same moment as the agent goes on still goes, and only what Esc stopped stays", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  await session.send("Half ... rest")
+  await half()
+  const leaves = cable.hold(UPLOAD)
+  await session.send("Stopped", { files: aFile() })
+  const letGo = await leaves
+  await api("POST", `${session.at}/interrupt`, {})
+  letGo()
+  await becomes(remote, "idle")
+  await sleep(2_000)
+  // OpenCode takes these up together with the line that the agent goes on, and not before.
+  for (const text of ["Two", "Three"]) await session.send(text, { resume: false })
+  await sleep(1_000)
+  assert.equal(promptsIn(remote), 2)
+  goesOnWith(remote, "By itself")
+  await until("the prompts", async () => promptsIn(remote) === 4)
+  const lines = await session.ends(/^Agent: .*Three$/)
+  const all = ((await api("GET", `${session.at}/message`)).body.data as Shown[]).toReversed()
+  const at = all.findIndex(({ type }) => type === "synthetic")
+  assert.deepEqual(all.slice(at - 3, at).map(({ type, text }) => [type, text]), ["Stopped", "Two", "Three"].map((text) => ["user", text]))
+  assert.equal(said(lines, notSent("Stopped")), 1, lines.join("\n"))
+  assert.equal(said(lines, "This wasn't sent"), 1, lines.join("\n"))
+  await sleep(LOOKED)
+  assert.equal(promptsIn(remote), 4)
+  assert.deepEqual(readBy(remote), ["One", "Half ... rest", "Two", "Three"])
+})
+
+test("/swarm-stop also keeps back what waits, and nobody says that of a prompt that arrived", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  await session.send("Half ... rest")
+  await half()
+  const leaves = cable.hold(UPLOAD)
+  await session.send("Kept back", { files: aFile() })
+  const letGo = await leaves
+  await api("POST", `${session.at}/command`, { name: "swarm-stop", text: "" })
+  letGo()
+  const lines = await session.ends(/^Agent: You stopped the agent\./)
+  assert.equal(said(lines, notSent("Kept back")), 1, lines.join("\n"))
+  await sleep(LOOKED)
+  assert.deepEqual(readBy(remote), ["One", "Half ... rest"])
+
+  // It arrives, and Alex presses Esc before anyone here knows that.
+  swarm.finishReply = nothing
+  await session.send("Other half ... rest")
+  await half()
+  cable.loseAnswers()
+  await session.send("Arrived")
+  await until("the prompt", async () => promptsIn(remote) === 4)
+  await api("POST", `${session.at}/interrupt`, {})
+  await sleep(1_000)
+  cable.change()
+  await becomes(remote, "idle")
+  await session.send("Next")
+  const later = await session.ends(/^Agent: .*Next$/)
+  assert.equal(said(later, notSent("Arrived")), 0, later.join("\n"))
+  assert.equal(promptsIn(remote), 5)
+})
+
+test("what OpenCode keeps in its queue after Esc still goes with the next prompt", async () => {
+  const session = await onMachine()
+  await session.send("Half ... rest")
+  await half()
+  const remote = await session.remote()
+  await session.send("Queued", { delivery: "queue" })
+  await api("POST", `${session.at}/interrupt`, {})
+  await becomes(remote, "idle")
+  await session.send("Next")
+  const lines = await session.ends("Agent: Queued")
+  assert.equal(said(lines, "This wasn't sent"), 0, lines.join("\n"))
+  assert.deepEqual(readBy(remote), ["Half ... rest", "Next", "Queued"])
+})
+
+test("Esc also stops what waits for the first prompt of a session", async () => {
+  const session = await onMachine()
+  const leaves = cable.hold(UPLOAD)
+  await session.send("First", { files: aFile() })
+  const letGo = await leaves
+  await session.send("Second")
+  await sleep(500)
+  await api("POST", `${session.at}/interrupt`, {})
+  letGo()
+  await sleep(3_000)
+  await session.send("Third")
+  const lines = await session.ends(/^Agent: .*Third$/)
+  assert.equal(said(lines, notSent("Second")), 1, lines.join("\n"))
+  assert.deepEqual(readBy(await session.remote()), ["Third"])
+})
+
 test("Esc stops a session that is just being created, also if the connection is lost then", async () => {
   const had = (await sessions()).map(({ id }) => id)
   const more = async () => (await sessions()).filter(({ id }) => !had.includes(id))

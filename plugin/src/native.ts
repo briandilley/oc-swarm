@@ -101,8 +101,9 @@ const SOMETIMES = 5 * 60_000
 const LONGEST_REST = 20_000
 
 /** A prompt with the ID that this device gave it, and its entry in the conversation once that is known. It has no text
- * here if it is from before OpenCode started. With `refused`, it never left, and this says why. */
-type Sent = { id: string; text?: string; entry?: string; refused?: string }
+ * here if it is from before OpenCode started. With `refused`, it never left, and this says why. With `stopped`, the
+ * person stopped it before this knew that it arrived, and nothing sends it any more. */
+type Sent = { id: string; text?: string; entry?: string; refused?: string; stopped?: true }
 /** What the plugin notes at a prompt: why it can't be sent, its entry if it came from elsewhere, or its files. With
  * `goesOn`, it isn't a prompt, and only has this session show what the agent does by itself, the `reason` why it
  * stopped, or what the plugin `says`, together with the last prompt that this comes `after`. */
@@ -123,14 +124,17 @@ const noteOf = ({ metadata }: Prompted) => (metadata?.swarm ?? {}) as Note
 /** The prompts that a session here sent itself. */
 const ownIn = (messages: readonly Message[]) =>
   messages.filter((one) => one.type === "user" && !noteOf(one).why && !noteOf(one).entry)
+/** Those that came after the last answer. */
+const sinceAnswer = (messages: readonly Message[]) =>
+  ownIn(messages.slice(messages.findLastIndex(({ type }) => type === "assistant") + 1))
 /** Those between the last answer and this prompt. */
-function earlierThan(last: string, messages: readonly Message[]) {
-  const before = messages.slice(
-    0,
-    messages.findIndex(({ id }) => id === last),
+const earlierThan = (last: string, messages: readonly Message[]) =>
+  sinceAnswer(
+    messages.slice(
+      0,
+      messages.findIndex(({ id }) => id === last),
+    ),
   )
-  return ownIn(before.slice(before.findLastIndex(({ type }) => type === "assistant") + 1))
-}
 /** The first of these commands, and how many more there are. */
 const firstOf = ([first = "", ...more]: string[]) => {
   const command = inLine(first)
@@ -324,6 +328,9 @@ class Native {
   private readonly lines = new Map<string, Line>()
   /** The ID of the prompt that each session sent last. A stop names it, because it may still be on its way. */
   private readonly leaving = new Map<string, string>()
+  /** The prompts that people sent in each session, by their message here, until this knows that they arrived or their
+   * turn is over. Without those that OpenCode keeps in its queue, because Esc leaves them there. */
+  private readonly unsent = new Map<string, Map<string, Sent>>()
   /** Local sessions that need no title any more. */
   private readonly titled = new Set<string>()
 
@@ -730,8 +737,11 @@ class Native {
       signal: this.left,
     } as never) as AsyncIterable<any>) {
       const local = event.data.sessionID as string
+      // Before anything that takes time, because a prompt that waits could leave meanwhile.
+      if (event.type === "session.execution.interrupted" && event.data.reason === "user") await this.keepBack(local)
       if (event.type === "session.deleted") {
         this.stopLine(local)
+        this.unsent.delete(local)
         this.attached.leave(local)
         this.sent.delete(local)
         for (const key of [sentIn(local), toldIn(local)]) await this.context.storage.remove(key).catch(() => {})
@@ -747,20 +757,24 @@ class Native {
         void this.haltFirst(local, first).catch(() => {})
         continue
       }
-      const here = bound && (await this.here(local))
+      const here = await this.here(local)
       if (!here) continue
-      // OpenCode also interrupts when it restarts. The remote agent goes on then.
-      if (event.type === "session.execution.interrupted" && event.data.reason === "user")
-        void this.halt(local, bound).catch(() => {})
       const { item, inboxID } = event.data
       // One that a phone began doesn't name its agent, and then the machine's answers.
       const isOurs = (here.agent ?? this.name) === this.name
-      if (this.working.has(local) && isOurs && item?.type === "user" && item.delivery === "steer") {
-        const prompt: Prompted = { ...item.payload, id: inboxID }
-        const { why, entry } = noteOf(prompt)
-        // The agent reads it as soon as it can. The local session takes it up once it did, and says what went wrong.
-        if (!why && !entry) void this.deliver(local, bound.remote, prompt).catch(() => {})
+      const prompt: Prompted | undefined =
+        isOurs && item?.type === "user" && item.delivery === "steer" ? { ...item.payload, id: inboxID } : undefined
+      const isOwn = prompt && !noteOf(prompt).why && !noteOf(prompt).entry
+      if (isOwn) {
+        const sent = { id: idFrom(`${local}/${prompt.id}`), text: prompt.text }
+        this.unsent.set(local, (this.unsent.get(local) ?? new Map()).set(prompt.id, sent))
       }
+      if (!bound) continue
+      // OpenCode also interrupts when it restarts. The remote agent goes on then.
+      if (event.type === "session.execution.interrupted" && event.data.reason === "user")
+        void this.halt(local, bound).catch(() => {})
+      // The agent reads it as soon as it can. The local session takes it up once it did, and says what went wrong.
+      if (this.working.has(local) && isOwn) void this.deliver(local, bound.remote, prompt).catch(() => {})
     }
   }
 
@@ -769,6 +783,39 @@ class Native {
     this.lines.get(local)?.stop.abort()
     this.lines.delete(local)
   }
+
+  /** The person stopped what waits here. OpenCode still has it in the session, and comes back to it with whatever is
+   * next there, also after a restart. So this remembers that nothing may send it then. */
+  private async keepBack(local: string) {
+    this.stopLine(local)
+    const waited = [...(this.unsent.get(local)?.values() ?? [])]
+    this.unsent.delete(local)
+    if (!waited.length) return
+    await this.sentFrom(local)
+    const before = this.sent.get(local) ?? []
+    const stopped = waited.map((one): Sent => {
+      const known = before.find(({ id }) => id === one.id)
+      return { ...known, ...short(one), stopped: true }
+    })
+    const others = before.filter(({ id }) => !waited.some((one) => one.id === id))
+    this.sent.set(local, [...others, ...stopped].slice(-MOST_SENT))
+    await this.keepSent(local).catch((error) => console.error("swarm: stopped prompts", error))
+  }
+
+  private isStopped = async (local: string, id: string) =>
+    (await this.sentFrom(local)).some((one) => one.id === id && one.stopped)
+
+  /** Every prompt passes here right before it or a file of it leaves, whatever sends it. */
+  private async leave(local: string, id: string, over: AbortSignal) {
+    const isStopped = await this.isStopped(local, id)
+    over.throwIfAborted()
+    if (isStopped) throw refusal("Not sent, because you stopped it before. Send it again if you still want that.")
+    this.leaving.set(local, id)
+  }
+
+  /** Whether the server has a prompt of this session. */
+  private hasArrived = (local: string, { id }: Prompted) =>
+    reach((access) => arrived(access, idFrom(`${local}/${id}`))).then(Boolean)
 
   /** Sends a prompt to the remote session, after those before it. If one of them can't be sent, neither is this. */
   private deliver(local: string, remote: string, prompt: Prompted, signal?: AbortSignal): Promise<unknown> {
@@ -783,14 +830,19 @@ class Native {
     const now = (async () => {
       await before
       // Before it leaves, so that nothing here ever takes it for one from another device.
-      const { refused } = await this.remember(local, { id, text: prompt.text })
+      const { refused, stopped } = await this.remember(local, { id, text: prompt.text })
       if (refused) throw refusal(refused)
+      if (stopped) {
+        // It was faster than the stop.
+        if (await this.hasArrived(local, prompt)) return
+        await this.leave(local, id, over)
+      }
       await this.settleModel(local, remote, id, over)
       const files = await this.uploaded(local, id, prompt, over)
-      over.throwIfAborted()
-      this.leaving.set(local, id)
+      await this.leave(local, id, over)
       const words = wordsOfPrompt(prompt)
       if (files) await send(remote, id, words.text, [...words.files, ...files], over)
+      this.unsent.get(local)?.delete(prompt.id)
       this.attached.forget(local, prompt.id, true)
     })()
     prompts.set(prompt.id, now)
@@ -816,6 +868,7 @@ class Native {
     const sent: string[] = []
     for (const [at, { name, contents }] of files.entries()) {
       const file = { id: idFrom(`${id}/${at}`), name, contents }
+      await this.leave(local, id, over)
       await upload(file, over)
       sent.push(file.id)
     }
@@ -833,9 +886,10 @@ class Native {
 
   /** Stops the remote agent. What it still says until then isn't shown, as with a local one. */
   private async halt(local: string, bound: Bound) {
-    this.stopLine(local)
+    const kept = this.keepBack(local)
     this.halting.add(local)
     try {
+      await kept
       return await this.halted(local, bound)
     } finally {
       this.halting.delete(local)
@@ -1033,8 +1087,7 @@ class Native {
     const before = await this.sentFrom(local)
     const known = before.find((one) => one.id === id)
     if (known?.text !== undefined) return known
-    // Only as much as `isEntryOf` compares.
-    const added: Sent = { ...known, id, text: text?.slice(0, 1_000) }
+    const added: Sent = { ...known, ...short({ id, text }) }
     this.sent.set(local, [...before.filter((one) => one !== known), added].slice(-MOST_SENT))
     // The prompt goes on without this. It could then only show up a second time here, after a restart.
     await this.keepSent(local).catch((error) => console.error("swarm: sent prompts", error))
@@ -1166,6 +1219,8 @@ class Native {
       for (const id of prompts) {
         // Whatever comes next doesn't wait for one that failed, and hears of it only once.
         line?.prompts.delete(id)
+        // If someone stopped it, `listen` still has to hear of that.
+        if (!signal.aborted) this.unsent.get(local)?.delete(id)
         this.attached.forget(local, id, false)
       }
       if (!line?.prompts.size) this.lines.delete(local)
@@ -1193,7 +1248,12 @@ class Native {
     if (says) say(emit, says)
     // The same if someone stopped it.
     if (says && last?.id === after) return
-    if (bound && at > lastAt && (hadTurn || !(await this.isUnsent(local, bound, last)))) {
+    const stays = async (bound: Bound) =>
+      hadTurn ||
+      (last && (await this.isStopped(local, idFrom(`${local}/${last.id}`)))) ||
+      !(await this.isUnsent(local, bound, last))
+    if (bound && at > lastAt && (await stays(bound))) {
+      for (const one of sinceAnswer(messages as Message[])) await this.sayStopped(local, one, emit)
       if (says) return
       if (reason) return this.giveReason(local, bound, reason, emit)
       const earlier = messages.slice(0, at) as Message[]
@@ -1227,13 +1287,18 @@ class Native {
       await this.bind(local, bound)
     }
     // OpenCode asks once for all that came while the agent worked. Those before the last one went already.
-    const earlier = bound ? earlierThan(last.id, messages as Prompted[]) : []
+    const before = earlierThan(last.id, messages as Prompted[])
+    // Nobody can say of the others what became of them if the session never began.
+    if (!bound) for (const one of before) await this.sayStopped(local, one, emit)
+    const earlier = bound ? before : []
     prompts.push(...earlier.map(({ id }) => id), last.id)
     for (const one of earlier) {
       const going = this.lines.get(local)?.prompts.get(one.id)
       if (going) await going
-      else if (!(await reach((access) => arrived(access, idFrom(`${local}/${one.id}`)))))
-        say(emit, `This wasn't sent, because it was stopped before: ${visible(wordsOfPrompt(one).text).slice(0, 200)}`)
+      // Written at the same moment as the last one, and nobody stopped it.
+      else if (this.unsent.get(local)?.has(one.id)) await this.deliver(local, bound!.remote, one, signal)
+      // The plugin may not remember the stop, if an older one was there.
+      else if (!(await this.hasArrived(local, one))) sayNotSent(one, emit)
     }
     if (!bound) {
       const place = (await places()).find(
@@ -1257,11 +1322,11 @@ class Native {
       refuseLate(began)
       const more = await this.uploaded(local, promptId, last, signal)
       const files = more && [...words.files, ...more]
-      signal.throwIfAborted()
-      this.leaving.set(local, promptId)
+      await this.leave(local, promptId, signal)
       const remote = files
         ? await begin({ ...what, promptId, ...(files.length && { files }) }, signal)
         : (await reach((access) => arrived(access, promptId)))!
+      this.unsent.get(local)?.delete(last.id)
       this.attached.forget(local, last.id, true)
       bound = { machine, model, remote, seen: 0 }
       this.models.set(local, model)
@@ -1285,7 +1350,13 @@ class Native {
   /** Whether the person sent a prompt at the same moment as the agent went on. */
   private async isUnsent(local: string, bound: Bound, last: Prompted | undefined) {
     if (!last || !ownIn([{ ...last, type: "user" }]).length || last.id === bound.prompt?.message) return false
-    return !(await reach((access) => arrived(access, idFrom(`${local}/${last.id}`))))
+    return !(await this.hasArrived(local, last))
+  }
+
+  /** Says of a prompt that the person stopped that it wasn't sent, unless it was faster. */
+  private async sayStopped(local: string, one: Prompted, emit: Emit) {
+    if ((await this.isStopped(local, idFrom(`${local}/${one.id}`))) && !(await this.hasArrived(local, one)))
+      sayNotSent(one, emit)
   }
 
   /** Ends an answer with why the agent stopped, like one that was open when that happened. */
@@ -1639,13 +1710,16 @@ const keyOf = (local: string) => `native/${local}`
 const sentIn = (local: string) => `native-sent/${local}`
 /** The entry after which this session said why its agent stopped, or `NONE`. */
 const toldIn = (local: string) => `native-told/${local}`
+/** Only as much of a prompt as `isEntryOf` compares. */
+const short = ({ id, text }: Sent): Sent => ({ id, text: text?.slice(0, 1_000) })
 /** Whether an entry is this prompt. Servers from before 0054 don't say, so this compares how both start. */
 async function isEntryOf(sent: Sent, entry: { id: string; text: string }) {
   sent.entry ??= await ask((access) => entryOf(access, sent.id)).catch((error) => {
-    if (sent.text === undefined) throw error
+    if (sent.text === undefined || sent.stopped) throw error
     return undefined
   })
-  if (sent.entry || sent.text === undefined) return sent.entry === entry.id
+  // One that was stopped may never have arrived, and then someone wrote the same elsewhere.
+  if (sent.entry || sent.text === undefined || sent.stopped) return sent.entry === entry.id
   return sent.text.slice(0, 1_000).trim() === entry.text.slice(0, 1_000).trim()
 }
 
@@ -1678,6 +1752,9 @@ function say(emit: Emit, text: string, id = "swarm") {
   emit({ type: "text-delta", id, delta: onlyWebLinks(text) })
   emit({ type: "text-end", id })
 }
+
+const sayNotSent = (prompt: Prompted, emit: Emit) =>
+  say(emit, `This wasn't sent, because it was stopped before: ${visible(wordsOfPrompt(prompt).text).slice(0, 200)}`)
 
 /** What is new in a part of the conversation. */
 function partOf(item: Item, written: Map<string, number>, open: Set<string>, emit: Emit, page: string | undefined) {

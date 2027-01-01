@@ -77,8 +77,9 @@ that happened so far. `/new` starts a local one again.
 
 ![A remote session, with a question of its agent](../pictures/opencode-session.png)
 
-Type what the agent should do. Its reply and the tools it uses appear as they happen, and Esc twice stops it. When it needs
-your answer, a question shows exactly what it wants to do. Allow it once, for the session, or refuse and say why.
+Type what the agent should do. Its reply and the tools it uses appear as they happen, and Esc twice stops it. A prompt that
+hasn't left your computer by then isn't sent later either, and the next answer says so. When the agent needs your answer, a question
+shows exactly what it wants to do. Allow it once, for the session, or refuse and say why.
 While you type, a new question waits until you pause, and a line at the bottom says so. Your text stays in the prompt, and an Enter for
 it allows nothing.
 

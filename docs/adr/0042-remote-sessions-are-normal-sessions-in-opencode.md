@@ -137,6 +137,13 @@ Only the server can tell which of the two came first, so the plugin doesn't try 
 is just creating the remote session, whose ID nobody here knows yet. The plugin then names only the prompt, and repeats
 that after a lost connection, until Alex sends something else.
 
+OpenCode keeps a prompt that waits also after Esc, and comes back to it with whatever is next in the session. So at Esc, the
+plugin notes each prompt that it doesn't know to have arrived, in the same list as those that it sent. Every prompt and every
+file passes one place right before it leaves, and that asks this note, also after a restart. The next answer says once what
+wasn't sent, after asking the server whether it arrived all the same. Nobody noted a prompt that Alex wrote at the
+same moment as the agent went on, so that one still goes. What OpenCode shows as queued stays there after Esc and goes after
+the next prompt, as with a local agent.
+
 An answer stays open as long as its agent goes on by itself, such as while it waits for a place, or its machine is
 offline. OpenCode can only stop a session with an open answer, so this also lets Alex take back a prompt that waits. Our
 part of the terminal says above the prompt what it waits for. Other apps can't, so the answer says it once after 20
