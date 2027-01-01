@@ -8,13 +8,18 @@
 use std::{collections::HashMap, convert::Infallible, time::Duration};
 
 use futures_util::future::join_all;
+use serde_json::json;
+use sqlx::PgConnection;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
 
 use crate::{
+    history::add_entry,
     hosts::lock_host,
     identity::SignedIn,
     line::WAITS_SINCE,
+    live::Update,
     sandboxes::{Denied, Sandboxes, lock_host_of},
     stops::{Because, stop_in_sandboxes},
     terminals::{Quiet, are_quiet},
@@ -342,6 +347,41 @@ pub fn explain_ended(programs: Option<&[String]>) -> Option<String> {
         Some([]) => None,
         Some(names) => Some(these_ended("when it fell asleep", &names.join(", "))),
     }
+}
+
+/// Has a session say in its conversation that its sandbox slept and what ended there, if a prompt has to
+/// wake that up. Whoever only asks later may find it running, and nobody knows any more what ended. Once
+/// for each sleep, however many prompts come. The session has to be locked, and the sandbox too, so that
+/// its host can't say in between that it runs.
+pub async fn tell_waking(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Option<Update>> {
+    let asleep: Option<(OffsetDateTime, Option<Vec<String>>)> = sqlx::query_as(
+        "SELECT asleep_since, ended_programs
+         FROM sandboxes b JOIN sessions s ON s.sandbox_id = b.id
+         WHERE s.id = $1 AND asleep_since IS NOT NULL",
+    )
+    .bind(session)
+    .fetch_optional(&mut *change)
+    .await?;
+    let Some((since, programs)) = asleep else {
+        return Ok(None);
+    };
+    let since = since.format(&Rfc3339).unwrap_or_default();
+    let mut entry = json!({ "type": "woke", "since": since });
+    let is_told: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM session_entries
+             WHERE session_id = $1 AND source IS NULL AND entry @> $2)",
+    )
+    .bind(session)
+    .bind(&entry)
+    .fetch_one(&mut *change)
+    .await?;
+    if is_told {
+        return Ok(None);
+    }
+    if let Some(ended) = explain_ended(programs.as_deref()) {
+        entry["ended"] = ended.into();
+    }
+    add_entry(change, session, None, entry).await
 }
 
 /// Tests can't wait for minutes.

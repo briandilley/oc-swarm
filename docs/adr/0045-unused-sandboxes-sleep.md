@@ -102,8 +102,14 @@ program saved just before.
 
 So that nobody wonders later, the server asks the sandbox for the names of its programs right before
 it falls asleep, and shows them to its owner until it runs again. These are the names of their
-files, at most 20, and never their arguments, which may be secret. They are deleted once it runs.
+files, at most 20, and never their arguments, which may be secret. The sandbox forgets them once it runs.
 Older workers don't say any. Then the page only says that programs have ended.
+
+A sandbox can run again before anyone has looked. So in the change that takes a prompt for a sleeping
+sandbox, the server also adds an entry to the session's history: that the sandbox slept, and what ended.
+The page, phones and OpenCode show it from there. It comes once for each sleep, however many prompts wait
+or arrive again. It stays as long as the session, which only its owner sees. In the answer to the prompt,
+it would get lost together with a connection.
 
 The agent daemon isn't in the sandbox. It stops by itself after 15 minutes without work or commands
 that [keep it](0050-agents-wait-for-commands-in-the-background.md), and saves its

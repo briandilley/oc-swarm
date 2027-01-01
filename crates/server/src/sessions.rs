@@ -35,6 +35,7 @@ use crate::{
     sandboxes::{Denied, New, Sandboxes, Work, delete_in},
     session::{NO_CONNECTION, Row, SESSION, Session},
     shared_calls,
+    sleep::tell_waking,
     stops::{Because, StoppedBy, note_reason, note_who, only_owner_continues, stop_one},
     team::{self, MOST_UNREAD, Message},
     usage,
@@ -448,6 +449,8 @@ impl Sessions {
             }
             return Ok(Err(denied));
         }
+        // Nobody has this one open yet, so there is nobody to tell.
+        tell_waking(&mut change, id).await?;
         match add_prompt(&mut change, by, id, &new.prompt).await? {
             Added::New => {}
             Added::Before => {
@@ -700,6 +703,7 @@ impl Sessions {
         .bind(may_use_github)
         .execute(&mut *change)
         .await?;
+        let woke = tell_waking(&mut change, id).await?;
         if let Some(prompt) = new {
             match add_prompt(&mut change, by, id, prompt).await? {
                 Added::New => {}
@@ -719,6 +723,7 @@ impl Sessions {
             return Ok(Denied::unavailable("This session isn't waiting for that."));
         }
         change.commit().await?;
+        self.agents.live().tell(id, woke);
         self.sandboxes.hosts.sync(host);
         self.clones.look(host).await?;
         self.agents.look(host).await?;

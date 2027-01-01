@@ -383,6 +383,79 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
     place.stays(&sandbox, "running").await;
 }
 
+/// Asking later may be too late, because the sandbox can run again before that.
+#[tokio::test]
+async fn a_conversation_says_once_that_a_prompt_wakes_the_sandbox_and_what_ended() {
+    let place = Place::sleepy().await;
+    let riley = &place.home.riley;
+    let sandbox = place.home.set_up_machine().await;
+    let one = place.start_in(&sandbox, "say: One", json!({})).await;
+    let entries = turn(&place, &one, 0).await;
+    assert!(of(&entries, "woke").is_empty(), "{entries:?}");
+    let after = last_number(&entries);
+    let start = json!({ "command": "sleep 98765 >/dev/null 2>&1 &" });
+    done(riley.post(&format!("{sandbox}/commands"), start).await).await;
+    place.falls_asleep(&sandbox).await;
+    place.home.wait_until_ended(&sandbox).await;
+
+    // While there is no room, it stays asleep. More prompts come meanwhile, also the same one again.
+    let limit = async |limits: Value| {
+        let limits = json!({ "limits": support::home::only(limits) });
+        done(place.home.alex.patch(&place.home.host, limits).await).await;
+    };
+    limit(json!({ "maxRunning": 0 })).await;
+    let prompts = format!("{one}/prompts");
+    let first = json!({ "text": "say: Two", "id": Uuid::new_v4() });
+    let second = json!({ "text": "say: Three", "id": Uuid::new_v4() });
+    for prompt in [&first, &first, &second, &first] {
+        done(riley.post(&prompts, prompt.clone()).await).await;
+    }
+    let new = json!({ "promptId": Uuid::new_v4() });
+    let other = place.start_in(&sandbox, "say: Four", new.clone()).await;
+    let again = place.start_in(&sandbox, "say: Four", new).await;
+    assert_eq!(again, other);
+    let is_ready = |all: &[Value]| !of(all, "ready").is_empty();
+    for (session, after) in [(&one, after), (&other, 0)] {
+        let entries = until(&place, session, after, is_ready).await;
+        let woke = of(&entries, "woke");
+        assert_eq!(woke.len(), 1, "{entries:?}");
+        let ended = "These ended when it fell asleep: sleep.";
+        assert_eq!(woke[0]["ended"], ended);
+        // Not even an administrator learns what ran there.
+        for path in [session.clone(), format!("{session}/entries")] {
+            let refused = place.home.alex.get(&path).await;
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+        }
+    }
+
+    // It is still there once the sandbox runs, above the prompts.
+    limit(json!({})).await;
+    let entries = until(&place, &one, after, |all| {
+        said(all).contains(&"Three") && of(all, "ended").len() == of(all, "started").len()
+    })
+    .await;
+    let first_of = |kind: &str| of(&entries, kind)[0]["number"].as_i64().unwrap();
+    assert_eq!(of(&entries, "woke").len(), 1, "{entries:?}");
+    assert!(first_of("woke") < first_of("prompt"), "{entries:?}");
+    let entries = turn(&place, &other, 0).await;
+    assert_eq!(said(&entries), ["Four"]);
+    assert!(riley.json(&one).await["endedPrograms"].is_null());
+    let after = last_number(&until(&place, &one, 0, is_ready).await);
+    done(riley.post(&prompts, first).await).await;
+    place.prompt(&one, "say: Five").await;
+    let entries = turn(&place, &one, after).await;
+    assert!(of(&entries, "woke").is_empty(), "{entries:?}");
+    let after = last_number(&entries);
+
+    // The next sleep is another one. Nothing ran there this time.
+    place.falls_asleep(&sandbox).await;
+    place.prompt(&one, "say: Six").await;
+    let entries = turn(&place, &one, after).await;
+    let woke = of(&entries, "woke");
+    assert_eq!(woke.len(), 1, "{entries:?}");
+    assert!(woke[0]["ended"].is_null(), "{entries:?}");
+}
+
 #[tokio::test]
 async fn a_prompt_with_a_shared_model_wakes_its_sandbox() {
     let place = Place::sleepy().await;
