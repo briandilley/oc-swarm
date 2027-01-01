@@ -85,6 +85,8 @@ const CLOSED = "OpenCode stopped following the agent here. If the agent has your
 const BETWEEN = 1_500
 /** How long to wait for an agent to stop before saying that it takes longer, in milliseconds. */
 const LONGEST_STOP = 30_000
+/** How long a machine may take after a stop to send the last of what its agent did, in milliseconds. */
+const LAST_LINES = 10_000
 /** How long an agent may wait before its answer says why, in milliseconds. */
 const A_WHILE = 20_000
 /** How long the server may take to say why a turn was stopped, in milliseconds. */
@@ -313,8 +315,8 @@ class Native {
   private readonly working = new Set<string>()
   /** The same, from the moment that OpenCode asks for an answer. */
   private readonly answering = new Set<string>()
-  /** Those whose agent the person just stopped. */
-  private readonly halting = new Set<string>()
+  /** Those whose agent the person just stopped, and how many of these stops aren't over. */
+  private readonly halting = new Map<string, number>()
   /** The prompts that were sent from each local session, to tell them from those of other devices. Kept with the
    * session too, because one that OpenCode still holds back after a restart isn't in its messages. */
   private readonly sent = new Map<string, Sent[]>()
@@ -887,47 +889,65 @@ class Native {
   /** Stops the remote agent. What it still says until then isn't shown, as with a local one. */
   private async halt(local: string, bound: Bound) {
     const kept = this.keepBack(local)
-    this.halting.add(local)
-    try {
+    return this.whileHalting(local, async () => {
       await kept
-      return await this.halted(local, bound)
+      return this.halted(local, bound)
+    })
+  }
+
+  /** A stop can wait for a broken connection while the next one works, and only the last of them is the end. */
+  private async whileHalting<T>(local: string, stop: () => Promise<T>) {
+    this.halting.set(local, (this.halting.get(local) ?? 0) + 1)
+    try {
+      return await stop()
     } finally {
-      this.halting.delete(local)
+      const others = this.halting.get(local)! - 1
+      if (others) this.halting.set(local, others)
+      else this.halting.delete(local)
     }
   }
 
   /** The same while the first prompt just begins the remote session, so that nobody here knows that one yet. */
   private async haltFirst(local: string, prompt: string) {
     const isLast = () => this.leaving.get(local) === prompt
-    this.halting.add(local)
-    try {
+    await this.whileHalting(local, async () => {
       // Again after a lost connection, but not once the person wrote something else.
       const lost = "The agent may not have stopped."
       await untilHeard(async (access) => isLast() && stopFirst(access, prompt), lost, this.left)
       while (this.answering.has(local) && isLast()) await sleep(100)
       const bound = await this.bound(local)
       if (bound && isLast()) await this.halted(local, bound)
-    } finally {
-      this.halting.delete(local)
-    }
+    })
   }
 
   private async halted(local: string, { remote }: Bound) {
-    const stopped = await ask((access) => stop(access, remote, { lastPrompt: this.leaving.get(local) }))
-    for (let now = await look(remote); now.state !== "idle" && !this.left.aborted; now = await look(remote))
+    const left = this.leaving.get(local)
+    const stopped = await ask((access) => stop(access, remote, { lastPrompt: left }))
+    const until = Date.now() + LAST_LINES
+    for (;;) {
+      const now = await look(remote)
+      if (now.state === "idle") await this.passOver(local, remote)
+      // It counts as idle at once, and its machine still sends the last of what it did. That is no news either.
+      const isOver = now.state === "idle" && (!now.stopping || now.offline || Date.now() > until)
+      // What follows the next prompt shows by itself.
+      if (isOver || this.left.aborted || this.leaving.get(local) !== left) return stopped?.ends
       await sleep(500)
-    const last = (await this.after(remote, 0)).findLast(({ number }) => number !== undefined)
-    const bound = await this.bound(local)
-    if (bound && last?.number) {
-      await this.bind(local, {
-        ...bound,
-        seen: last.number,
-        ...(bound.prompt && { prompt: { ...bound.prompt, done: true } }),
-      })
-      // The person knows why it stopped, whatever else happens to it.
-      await this.tell(local, last.number)
     }
-    return stopped?.ends
+  }
+
+  /** Takes all that is in the remote session for known here. */
+  private async passOver(local: string, remote: string) {
+    const before = await this.bound(local)
+    if (!before) return
+    const last = (await this.after(remote, before.seen)).findLast(({ number }) => number !== undefined)
+    // The answer that was stopped may have read on meanwhile.
+    const bound = (await this.bound(local)) ?? before
+    const seen = Math.max(last?.number ?? 0, bound.seen)
+    if (!seen) return
+    if (seen > bound.seen || (bound.prompt && !bound.prompt.done))
+      await this.bind(local, { ...bound, seen, ...(bound.prompt && { prompt: { ...bound.prompt, done: true } }) })
+    // The person knows why it stopped, whatever else happens to it.
+    await this.tell(local, seen)
   }
 
   /** Follows a session from now on that the person opened here, also before anyone writes something in it. */
@@ -1529,7 +1549,12 @@ class Native {
       shown = true
       out(part)
     }
-    const save = (more: object = {}) => this.bind(local, { ...bound, seen, part, prompt: { ...prompt, ...more } })
+    const save = async (more: object = {}) => {
+      // After a stop, this can end long after the session went on without it, such as if its connection broke.
+      const now = await this.bound(local)
+      if (now && (now.seen > seen || now.prompt?.message !== prompt.message)) return
+      await this.bind(local, { ...bound, seen, part, prompt: { ...prompt, ...more } })
+    }
     const finish = async (until: number) => {
       seen = until
       await save({ done: true })

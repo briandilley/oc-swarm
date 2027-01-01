@@ -144,6 +144,9 @@ wasn't sent, after asking the server whether it arrived all the same. Nobody not
 same moment as the agent went on, so that one still goes. What OpenCode shows as queued stays there after Esc and goes after
 the next prompt, as with a local agent.
 
+The server calls a stopped session idle at once, while its machine still sends the last of what the agent did. The plugin
+waits up to ten seconds for that and takes it for known. Otherwise, it would look as if the agent went on by itself.
+
 An answer stays open as long as its agent goes on by itself, such as while it waits for a place, or its machine is
 offline. OpenCode can only stop a session with an open answer, so this also lets Alex take back a prompt that waits. Our
 part of the terminal says above the prompt what it waits for. Other apps can't, so the answer says it once after 20

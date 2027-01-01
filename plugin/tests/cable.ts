@@ -1,8 +1,8 @@
 import { type AddressInfo, connect, createServer, type Socket } from "node:net"
 
-type Line = { client: Socket; server: Socket; dead: boolean }
+type Line = { client: Socket; server: Socket; dead: boolean; asked: string }
 
-/** What is between OpenCode and the server. It can fail in the ways that a network does. */
+/** What is between OpenCode or a machine and the server. It can fail in the ways that a network does. */
 export class Cable {
   private to: URL
   private readonly lines = new Set<Line>()
@@ -10,6 +10,8 @@ export class Cable {
   /** Whether it passes things on to the server, and back. */
   private works = { there: true, back: true }
   private port = 0
+  /** How long everything takes on its way, in milliseconds. */
+  delay = 0
   private held: { start: string; came: (letGo: () => void) => void } | undefined
 
   private constructor(to: URL) {
@@ -27,13 +29,15 @@ export class Cable {
   }
 
   private join(client: Socket) {
-    const line = { client, server: connect(Number(this.to.port), "127.0.0.1"), dead: false }
+    const line = { client, server: connect(Number(this.to.port), "127.0.0.1"), dead: false, asked: "" }
     this.lines.add(line)
     let waits: Buffer[] | undefined
     client.on("data", (data) => {
       if (line.dead || !this.works.there) return
       const { held } = this
-      if (held && !waits && data.toString("latin1").startsWith(held.start)) {
+      const text = data.toString("latin1")
+      if (/^[A-Z]+ \//.test(text)) line.asked = text
+      if (held && !waits && text.startsWith(held.start)) {
         this.held = undefined
         waits = []
         held.came(() => {
@@ -42,9 +46,9 @@ export class Cable {
         })
       }
       if (waits) waits.push(data)
-      else line.server.write(data)
+      else this.later(() => line.server.write(data))
     })
-    line.server.on("data", (data) => !line.dead && this.works.back && client.write(data))
+    line.server.on("data", (data) => !line.dead && this.works.back && this.later(() => client.write(data)))
     client.on("error", () => {}).on("close", () => {
       this.lines.delete(line)
       line.server.destroy()
@@ -52,6 +56,8 @@ export class Cable {
     // Nobody hears about it if the way back doesn't work.
     line.server.on("error", () => {}).on("close", () => !line.dead && this.works.back && client.end())
   }
+
+  private later = (pass: () => void) => void (this.delay ? setTimeout(pass, this.delay) : pass())
 
   /** Leads new connections to another server, as if that had taken over the address. */
   leadTo(address: string) {
@@ -66,6 +72,11 @@ export class Cable {
   silence = () => void (this.works = { there: false, back: false })
   /** Requests arrive, but no answers. */
   loseAnswers = () => void (this.works = { there: true, back: false })
+
+  /** Only the connections that asked for this last stay silent from now on. */
+  deafen(start: string) {
+    for (const line of this.lines) if (line.asked.startsWith(start)) line.dead = true
+  }
 
   /** As in another network: only new connections work, and older ones stay silent. */
   change() {

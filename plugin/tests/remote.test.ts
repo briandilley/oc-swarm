@@ -48,6 +48,8 @@ const PICTURE =
 let swarm: Swarm
 let laptop: Computer
 let cable: Cable
+/** The same between the host and the server. */
+let hostCable: Cable
 const ai = new LocalAi()
 let localAi: Awaited<ReturnType<LocalAi["start"]>>
 let machine = ""
@@ -294,7 +296,8 @@ before(async () => {
   machine = machines[0].id
   const { id: other } = await alex("POST", "/people", { username: "riley" })
   for (const id of [person, other]) await alex("PUT", `/hosts/${host}/machines/${machine}/access/person-${id}`)
-  await swarm.joinHost(host, (await alex("POST", `/hosts/${host}/code`)).code)
+  hostCable = await Cable.to(swarm.url)
+  await swarm.joinHost(host, (await alex("POST", `/hosts/${host}/code`)).code, `swarm-worker join ${hostCable.url}`)
   await until("host", async () => (await alex("GET", `/hosts/${host}`)).online)
   await alex("PATCH", `/hosts/${host}/machines/${machine}`, {
     sandboxes: await swarm.sandboxes("alpine:3.20"),
@@ -323,6 +326,7 @@ after(async () => {
   await laptop?.stop()
   await cable?.stop()
   await swarm?.stop()
+  await hostCable?.stop()
   ai.stop()
 })
 
@@ -332,6 +336,7 @@ afterEach(async () => {
   // If a failed test left one open, that would replace OpenCode's server as soon as a later test stops it.
   await laptop.closeAll()
   await cable.repair()
+  hostCable.delay = 0
   swarm.finishReply()
   for (const { id, state } of await sessions()) if (state !== "idle") await alex("POST", `/sessions/${id}/stop`)
   await until("rest", async () => (await sessions()).every(({ state }) => state === "idle"))
@@ -2460,6 +2465,52 @@ test("what OpenCode keeps in its queue after Esc still goes with the next prompt
   const lines = await session.ends("Agent: Queued")
   assert.equal(said(lines, "This wasn't sent"), 0, lines.join("\n"))
   assert.deepEqual(readBy(remote), ["Half ... rest", "Next", "Queued"])
+})
+
+test("the last of what a slow machine sends after Esc is no news", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  await session.send("Half ... rest")
+  await half()
+  // The stop takes this one back, which ends the answer here before its machine says anything.
+  await session.send("Taken back")
+  await until("the prompt", async () => promptsIn(remote) === 3)
+  hostCable.delay = 400
+  const leaves = cable.hold(UPLOAD)
+  await session.send("With a file", { files: aFile() })
+  const letGo = await leaves
+  await api("POST", `${session.at}/interrupt`, {})
+  letGo()
+  await sleep(LOOKED)
+  const all = (await api("GET", `${session.at}/message`)).body.data as Shown[]
+  assert.deepEqual(all.filter(({ type }) => type === "synthetic"), [])
+  assert.equal(promptsIn(remote), 3)
+  await session.send("Next")
+  const lines = await session.ends(/^Agent: .*Next$/)
+  assert.equal(said(lines, notSent("With a file")), 1, lines.join("\n"))
+})
+
+test("an answer that ends long after Esc doesn't make news of what came before", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  await session.send("Half ... rest")
+  await half()
+  const leaves = cable.hold(UPLOAD)
+  await session.send("With a file", { files: aFile() })
+  const letGo = await leaves
+  // It never hears of the stop.
+  cable.deafen(`GET /api/device/sessions/${remote}/entries`)
+  await api("POST", `${session.at}/interrupt`, {})
+  letGo()
+  await becomes(remote, "idle")
+  await sleep(3 * LOOKED)
+  const all = (await api("GET", `${session.at}/message`)).body.data as Shown[]
+  assert.deepEqual(all.filter(({ type }) => type === "synthetic"), [])
+  assert.equal(promptsIn(remote), 2)
 })
 
 test("Esc also stops what waits for the first prompt of a session", async () => {
