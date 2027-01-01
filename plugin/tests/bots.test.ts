@@ -215,6 +215,55 @@ test("an Enter that was for the prompt opens nothing from a list that just came"
   }
 })
 
+test("neither the agent nor the thread gets what Alex stopped with Esc before it left", async () => {
+  await alex("PATCH", `/bots/${bot}`, { commands: "never" })
+  const [{ id }] = (await alex("GET", "/bots/sessions")).sessions
+  const at = swarm.database(`SELECT thread FROM bot_threads WHERE session_id = '${id}'`)
+  const cable = await Cable.to(swarm.url)
+  const account = await readFile(laptop.account, "utf8")
+  await writeFile(laptop.account, JSON.stringify({ ...JSON.parse(account), server: cable.url }))
+  const terminal = await laptop.opencode()
+  const write = async (text: string) => {
+    await terminal.type(text)
+    await terminal.enter()
+  }
+  const isAtWork = async () => (await alex("GET", "/bots/sessions")).sessions.some((one: { id: string; state: string }) => one.id === id && one.state === "working")
+  try {
+    await terminal.command("/swarm")
+    await terminal.pick("Fern", "Search machines and sessions")
+    await terminal.shows(READS)
+    await write("$ sleep 601")
+    await until("the work", isAtWork)
+    await until("the command in the thread", () => slack.in(at).some((text) => text.includes("sleep 601")))
+    // The first is on its way, and the second waits for it.
+    const leaves = cable.hold(`POST /api/device/sessions/${id}/prompts`)
+    await write("Penguins on their way")
+    const letGo = await leaves
+    await write("Walruses behind them")
+    await terminal.shows("Walruses behind them")
+    await terminal.escape()
+    await terminal.escape()
+    // OpenCode comes back to both at once, because its own Esc goes on with what waits.
+    letGo()
+    await terminal.shows("This wasn't sent, because it was stopped before: Penguins on their way")
+    await terminal.shows("Not sent, because you stopped it before. Send it again if you still want that.")
+    await terminal.capture("bots-not-sent")
+    await write("Otters after that")
+    await until("the answer in the thread", () => slack.in(at).filter((text) => text.includes("Otters after that")).length === 2)
+    await sleep(5_000)
+    const thread = slack.in(at).join("\n")
+    const agent = swarm.database(`SELECT string_agg(entry::text, ' ') FROM session_entries WHERE session_id = '${id}'`)
+    const waiting = swarm.database(`SELECT coalesce(string_agg(text, ' '), '') FROM session_prompts WHERE session_id = '${id}'`)
+    assert.ok(agent.includes("Otters after that"))
+    for (const text of ["Penguins", "Walruses"])
+      for (const place of [thread, agent, waiting]) assert.ok(!place.includes(text), `${text} arrived:\n${place}`)
+  } finally {
+    await terminal.close()
+    await writeFile(laptop.account, account)
+    await cable.stop()
+  }
+})
+
 test("Alex hears that an agent of their bot has worked for hours, and gets to its session from there", async () => {
   swarm.finishReply = () => {}
   const before = swarm.finishReply
