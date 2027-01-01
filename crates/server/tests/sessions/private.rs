@@ -454,17 +454,22 @@ async fn several_clones_through_the_server_wait_for_each_other() {
         sessions.push(place.start_private(&address, None, "say: Hello").await);
     }
     received(&github, 3).await;
+    // Their sandboxes start at the same time, so any of them can be the last. Once all four run, that one only
+    // waits for the others.
+    for session in &sessions {
+        place.wait_for_state(session, "cloning").await;
+    }
     sleep(Duration::from_secs(3)).await;
-    assert_eq!(
-        github.git.received().len(),
-        3,
-        "one person had more than three at once"
-    );
+    let inside = github.git.asked();
+    assert_eq!(inside.len(), 3, "not three at once: {inside:?}");
+    let waits = names.iter().find(|name| !inside.contains(name)).unwrap();
     // Someone who doesn't want one any more makes room.
-    done(riley.delete(&sessions[0]).await).await;
+    let gone = names.iter().position(|name| *name == inside[0]).unwrap();
+    done(riley.delete(&sessions.remove(gone)).await).await;
     received(&github, 4).await;
+    assert_eq!(github.git.asked().last(), Some(waits));
     github.git.hold_inside(&[]);
-    for session in &sessions[1..] {
+    for session in &sessions {
         turn(&place, session, 0).await;
     }
 }
