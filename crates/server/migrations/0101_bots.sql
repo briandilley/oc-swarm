@@ -92,8 +92,44 @@ SELECT b.id, owner_id FROM bots b JOIN users o ON o.id = owner_id WHERE may_have
 -- Whether bots of the people who may use a shared model may use it too.
 ALTER TABLE shared_models ADD COLUMN for_bots boolean NOT NULL DEFAULT false;
 
--- Who may use which model right now. A bot may use what its owner may, if whoever shares it lets bots do that, or
--- if that is the owner.
+-- What all bots may use is in two functions, so that Postgres doesn't plan that again for each question about people.
+-- Most of what the server asks goes through the two views below, and with all of this in there, planning took longer
+-- than the rest. The views join `bots` once more, so that nothing calls the functions for someone who isn't a bot.
+-- Postgres doesn't look into their text: whoever renames or removes a table, view or column that they name has to
+-- change them too. Otherwise everything that asks for a bot fails, and only once it does. ROWS is a guess, in place of
+-- the 1000 that Postgres expects.
+
+-- The shared models that bots may use: what their owner may, if whoever shares it lets bots do that, or if that is the
+-- owner.
+CREATE FUNCTION models_of_bots() RETURNS TABLE (of_model uuid, of_bot uuid) LANGUAGE plpgsql STABLE ROWS 50 AS $$
+BEGIN
+    RETURN QUERY SELECT o.id, b.id
+    FROM open_models o JOIN shared_models m ON m.id = o.id JOIN model_servers s ON s.id = server_id
+        JOIN bots b ON for_bots AND b.owner_id IS NOT NULL OR s.owner_id = b.owner_id
+    WHERE EXISTS (SELECT 1 FROM model_grants g WHERE g.model_id = o.id
+        AND (g.user_id = b.owner_id OR g.user_id IS NULL AND g.group_id IS NULL
+            OR g.group_id IN (SELECT group_id FROM group_members WHERE user_id = b.owner_id)));
+END $$;
+
+-- The machines that bots may use: those of their owner, for as long as they may work. But whoever writes to a bot may
+-- be nobody in the swarm, so its agents must not be able to reach the network of the host, however an administrator
+-- changes the machine later.
+CREATE FUNCTION machines_of_bots() RETURNS TABLE (on_machine uuid, of_bot uuid) LANGUAGE plpgsql STABLE ROWS 50 AS $$
+BEGIN
+    RETURN QUERY SELECT m.id, b.id
+    FROM working_bots b JOIN (
+            SELECT machine_id, user_id FROM runner_grants WHERE user_id IS NOT NULL
+            UNION
+            SELECT g.machine_id, m.user_id FROM runner_grants g JOIN group_members m USING (group_id)) granted
+            ON granted.user_id = b.owner_id
+        JOIN machines m ON m.id = granted.machine_id
+    WHERE network = 'proxy' AND backend IS NOT NULL AND backend <> 'accounts'
+        -- Nor may its agent daemon run directly on the host.
+        AND NOT EXISTS (SELECT 1 FROM agents a
+            WHERE a.host_id = m.host_id AND a.owner_id = b.id AND a.backend = 'accounts');
+END $$;
+
+-- Who may use which model right now.
 CREATE OR REPLACE VIEW model_users AS
 SELECT model_id, g.user_id FROM model_grants g JOIN open_models s ON s.id = model_id
 WHERE g.user_id IS NOT NULL
@@ -104,28 +140,13 @@ UNION
 SELECT model_id, u.id FROM model_grants g JOIN open_models s ON s.id = model_id CROSS JOIN users u
 WHERE g.user_id IS NULL AND g.group_id IS NULL AND NOT bot
 UNION ALL
-SELECT o.id, b.id
-FROM open_models o JOIN shared_models m ON m.id = o.id JOIN model_servers s ON s.id = server_id
-    JOIN bots b ON for_bots AND b.owner_id IS NOT NULL OR s.owner_id = b.owner_id
-WHERE EXISTS (SELECT 1 FROM model_grants g WHERE g.model_id = o.id
-    AND (g.user_id = b.owner_id OR g.user_id IS NULL AND g.group_id IS NULL
-        OR g.group_id IN (SELECT group_id FROM group_members WHERE user_id = b.owner_id)));
+SELECT of_model, b.id FROM bots b JOIN models_of_bots() ON of_bot = b.id;
 
--- Which machines someone can use. A bot can use those of its owner, for as long as it may work. But whoever writes
--- to it may be nobody in the swarm, so its agents must not be able to reach the network of the host, however an
--- administrator changes the machine later. Everything that starts, wakes or goes on with a sandbox looks here, and
--- whatever runs elsewhere stops like without access.
+-- Which machines someone can use. Everything that starts, wakes or goes on with a sandbox looks here, and whatever
+-- runs elsewhere stops like without access.
 CREATE OR REPLACE VIEW runners AS
-WITH granted AS NOT MATERIALIZED (
-    SELECT machine_id, user_id FROM runner_grants WHERE user_id IS NOT NULL
-    UNION
-    SELECT g.machine_id, m.user_id FROM runner_grants g JOIN group_members m USING (group_id))
-SELECT machine_id, user_id FROM granted
+(SELECT machine_id, user_id FROM runner_grants WHERE user_id IS NOT NULL
+UNION
+SELECT g.machine_id, m.user_id FROM runner_grants g JOIN group_members m USING (group_id))
 UNION ALL
-SELECT m.id, b.id
-FROM granted g JOIN working_bots b ON b.owner_id = g.user_id
-    JOIN machines m ON m.id = g.machine_id
-WHERE network = 'proxy' AND backend IS NOT NULL AND backend <> 'accounts'
-    -- Nor may its agent daemon run directly on the host.
-    AND NOT EXISTS (SELECT 1 FROM agents a
-        WHERE a.host_id = m.host_id AND a.owner_id = b.id AND a.backend = 'accounts');
+SELECT on_machine, b.id FROM bots b JOIN machines_of_bots() ON of_bot = b.id;
