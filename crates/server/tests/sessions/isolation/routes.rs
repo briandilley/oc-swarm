@@ -868,7 +868,8 @@ const IDS: &[&str] = &[
     "sessions NewConnection.ai_connection_id",
     "sessions Prompt.files",
     "sessions Prompt.id",
-    // This stops a session of their own, so `devices.rs` tries it.
+    // Both are for stopping a session of their own, so `devices.rs` tries them.
+    "sessions NothingAfter.prompts",
     "sessions Stop.last_prompt",
     "sharing Announcement.window",
     "sharing Asking.running",

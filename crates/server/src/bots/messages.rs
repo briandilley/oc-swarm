@@ -26,7 +26,7 @@ use crate::{
     identity::SignedIn,
     next_model::Choice,
     sandboxes::Denied,
-    sessions::{Author, NewPrompt, NewSession},
+    sessions::{Author, HowToStop, NewPrompt, NewSession},
     stops::StoppedBy,
     without_asking::How,
 };
@@ -762,7 +762,8 @@ impl Bots {
             .bind(Json(why))
             .execute(&self.pool)
             .await?;
-        let stopped = self.sessions.stop(user, session, StoppedBy::Owner, None);
+        let stop = HowToStop::by(StoppedBy::Owner);
+        let stopped = self.sessions.stop(user, session, stop);
         // One that can't go on doesn't have to be stopped either.
         _ = stopped.await?;
         self.happened.notify_one();

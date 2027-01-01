@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use futures_util::{Stream, stream::unfold};
+use serde_json::Value;
 use sqlx::{Connection, PgExecutor, PgPool, types::Json};
 use swarm_protocol::{ACCOUNTS, capacity::Need};
 use time::OffsetDateTime;
@@ -36,7 +37,7 @@ use crate::{
     session::{NO_CONNECTION, Row, SESSION, Session},
     shared_calls,
     sleep::tell_waking,
-    stops::{Because, StoppedBy, note_reason, note_who, only_owner_continues, stop_one},
+    stops::{Again, Because, StoppedBy, note_reason, note_who, only_owner_continues, stop_one},
     team::{self, MOST_UNREAD, Message},
     usage,
     without_asking::{self, By, How, Place, Read, TURNED_OFF, Warning},
@@ -63,6 +64,38 @@ const PLAN_WITHOUT_LOGIN: &str = "This sandbox has your GitHub login now, and yo
 pub const BOT_NOT_ON_HOST: &str = "The bot's agent would run directly on this machine's host, because that \
     can't run containers right now. Choose a machine whose host can.";
 const UNREAD: &str = "That agent has unread messages already. Write again once it has read them.";
+
+/// How someone stops an agent.
+pub struct HowToStop {
+    pub who: StoppedBy,
+    /// The prompt that their device sent last. If it is still on its way, it starts nothing any more.
+    pub last: Option<Uuid>,
+    /// If the device tries it once more.
+    pub again: Option<Again>,
+    /// What the thread of a bot then says, if the agent has something to do.
+    pub note: Option<Value>,
+}
+
+impl HowToStop {
+    pub fn by(who: StoppedBy) -> Self {
+        Self {
+            who,
+            last: None,
+            again: None,
+            note: None,
+        }
+    }
+}
+
+/// What became of that.
+pub enum Stopped {
+    Now {
+        /// The commands in the background that end with it, in words.
+        ends: Option<String>,
+    },
+    /// The session went on since the device tried it first, so nothing was stopped.
+    Late,
+}
 
 #[derive(Clone)]
 pub struct Sessions {
@@ -944,15 +977,12 @@ impl Sessions {
 
     /// Ends what the agent does in one of the person's own sessions, and takes back the
     /// prompts it hasn't read. The session can go on with a new one of whoever may continue it.
-    /// Returns the commands in the background that end with it. `last` is the prompt that the
-    /// device sent last. If it is still on its way, it starts nothing any more.
     pub async fn stop(
         &self,
         by: &SignedIn,
         id: Uuid,
-        who: StoppedBy,
-        last: Option<Uuid>,
-    ) -> anyhow::Result<Result<Option<String>, Denied>> {
+        stop: HowToStop,
+    ) -> anyhow::Result<Result<Stopped, Denied>> {
         let row = match self.find_open(by, id).await? {
             Ok(row) => row,
             Err(denied) => return Ok(Err(denied)),
@@ -960,10 +990,27 @@ impl Sessions {
         let keys = self.agents.keys(by.user_id).await?;
         let mut change = self.pool.begin().await?;
         lock_session(&mut change, id).await?;
-        if let Some(last) = last {
+        if let Some(last) = stop.last {
             refuse_prompt(&mut change, by, last).await?;
         }
-        note_who(&mut change, id, who).await?;
+        if let Some(again) = &stop.again
+            && again.is_late(&mut change, by.user_id, id).await?
+        {
+            change.commit().await?;
+            return Ok(Ok(Stopped::Late));
+        }
+        if let Some(note) = &stop.note {
+            // Otherwise it would be about whatever the agent does next.
+            sqlx::query(
+                "UPDATE bot_threads SET note = $2 WHERE session_id = $1 AND (status IS NOT NULL
+                     OR EXISTS (SELECT 1 FROM busy_sessions b WHERE b.id = session_id))",
+            )
+            .bind(id)
+            .bind(note)
+            .execute(&mut *change)
+            .await?;
+        }
+        note_who(&mut change, id, stop.who).await?;
         let ends = background::ends_with(&mut change, id).await?;
         let dropped = stop_in(&mut change, id, STOPPED, &keys).await?;
         change.commit().await?;
@@ -971,24 +1018,32 @@ impl Sessions {
         self.agents.check_shared_calls(id);
         self.agents.live().tell(id, dropped);
         self.look(&row).await?;
-        Ok(Ok(ends))
+        Ok(Ok(Stopped::Now { ends }))
     }
 
-    /// Stops what a prompt began that should start a session, also if it only arrives later.
+    /// Stops what a prompt began that should start a session, also if it only arrives later. A device can't know
+    /// whether an earlier try arrived, so this is always as if there had been one.
     pub async fn stop_first(
         &self,
         by: &SignedIn,
         prompt: Uuid,
-    ) -> anyhow::Result<Result<(), Denied>> {
+    ) -> anyhow::Result<Result<Stopped, Denied>> {
         let mut change = self.pool.begin().await?;
         // If the session is just being created, this waits for that.
         refuse_prompt(&mut change, by, prompt).await?;
         change.commit().await?;
         let Some(session) = self.with_prompt(by, Some(prompt)).await? else {
-            return Ok(Ok(()));
+            return Ok(Ok(Stopped::Now { ends: None }));
         };
-        let stopped = self.stop(by, session, StoppedBy::Owner, None).await?;
-        Ok(stopped.map(drop))
+        let again = Again {
+            seen: 0,
+            prompts: vec![prompt],
+        };
+        let stop = HowToStop {
+            again: Some(again),
+            ..HowToStop::by(StoppedBy::Owner)
+        };
+        self.stop(by, session, stop).await
     }
 
     /// Has a session go on with another of the person's own AI connections, or with another

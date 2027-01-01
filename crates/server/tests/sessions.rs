@@ -37,6 +37,8 @@ mod files;
 mod isolation;
 #[path = "sessions/long_work.rs"]
 mod long_work;
+#[path = "sessions/lost_stops.rs"]
+mod lost_stops;
 #[path = "sessions/models.rs"]
 mod models;
 #[path = "sessions/notifications.rs"]

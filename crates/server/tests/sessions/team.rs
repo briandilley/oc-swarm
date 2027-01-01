@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use super::{
     delegations::{texts, with},
+    lost_stops::stop_again,
     models::choose,
     personal::latest_in,
     private::needs_approval,
@@ -246,6 +247,42 @@ async fn an_agent_only_gets_messages_that_it_can_read() {
     does(&place, &sessions[1], "say: Hello").await;
     let told = does(&place, &sessions[0], &send(2, "say: Again")).await;
     assert!(told[0].starts_with("Sent."), "{told:?}");
+}
+
+/// Another agent can't undo a stop that got lost on its way.
+#[tokio::test]
+async fn a_repeated_stop_also_ends_what_a_message_began() {
+    let place = Place::new().await;
+    let riley = &place.home.riley;
+    let laptop = Laptop::new(&place, riley, "Laptop").await;
+    let tasks = json!([
+        place.task("One", "say: Ready"),
+        place.task("Other", "say: Ready")
+    ]);
+    let (_, sessions) = place.team(&laptop, tasks, 30).await;
+    let seen = latest_in(&place, &sessions[1]).await;
+    let message = send(2, "shell: sleep 4242");
+    let told = does(&place, &sessions[0], &message).await;
+    assert!(told[0].starts_with("Sent."), "{told:?}");
+    asks(&place, &sessions[1], seen).await;
+    assert!(!stop_again(riley, &sessions[1], seen).await);
+    let is_over = |shown: &Value| shown["stopping"] == false && shown["state"] == "idle";
+    riley.wait_for(&sessions[1], is_over).await;
+    let told = does(&place, &sessions[0], &send(2, "say: Never")).await;
+    assert!(told[0].starts_with(STOPPED), "{told:?}");
+
+    // What the local agent wrote there counts as Riley's.
+    let seen = latest_in(&place, &sessions[0]).await;
+    let prompt = json!({ "id": Uuid::new_v4(), "text": "shell: sleep 4243", "byAgent": true });
+    done(
+        laptop
+            .post(&format!("{}/prompts", sessions[0]), prompt)
+            .await,
+    )
+    .await;
+    asks(&place, &sessions[0], seen).await;
+    assert!(stop_again(riley, &sessions[0], seen).await);
+    assert_eq!(riley.json(&sessions[0]).await["state"], "asking");
 }
 
 #[tokio::test]

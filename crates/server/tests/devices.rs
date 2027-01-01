@@ -1008,6 +1008,115 @@ async fn a_stopped_prompt_starts_nothing_when_it_arrives() {
     );
 }
 
+/// A stop got lost with the connection, and the device sends it once more. No agent runs here, so all prompts wait.
+#[tokio::test]
+async fn a_repeated_stop_leaves_what_came_after_it() {
+    let home = Home::new().await;
+    home.use_image("alpine:3.20").await;
+    let connection = connect_ai(&home.riley, "Work").await;
+    let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
+    let phone = Device::signed_in(&home.server, &home.riley, "Riley's phone").await;
+    let new = |prompt: Uuid| {
+        json!({
+            "machineId": id(&home.machine), "aiConnectionId": connection,
+            "model": "test-model", "text": "Look around", "promptId": prompt
+        })
+    };
+    let begin = async || {
+        let prompt = Uuid::new_v4();
+        let session = done(laptop.post("/sessions", new(prompt)).await).await;
+        (
+            prompt,
+            format!("/sessions/{}", session["id"].as_str().unwrap()),
+        )
+    };
+    let (first, path) = begin().await;
+    let post = async |device: &Device, prompt: Uuid| {
+        let body = json!({ "text": "And there", "id": prompt });
+        device.post(&format!("{path}/prompts"), body).await
+    };
+    let send = async |device: &Device| {
+        let prompt = Uuid::new_v4();
+        done(post(device, prompt).await).await;
+        prompt
+    };
+    let waiting = async || {
+        let shown = done(laptop.get(&path).await).await;
+        shown["waiting"].as_array().unwrap().len()
+    };
+    // Returns whether it was too late.
+    let again = async |last: Uuid, seen: i64, prompts: &[Uuid]| {
+        let about = json!({ "seen": seen, "prompts": prompts });
+        let body = json!({ "lastPrompt": last, "ifNothingAfter": about });
+        let answer = done(laptop.post(&format!("{path}/stop"), body).await).await;
+        assert_eq!(answer["ends"], Value::Null);
+        answer["late"].as_bool().unwrap()
+    };
+
+    // Nothing came after it. If only the answer got lost, the next one changes nothing either.
+    assert_eq!(waiting().await, 1);
+    for _ in 0..2 {
+        assert!(!again(first, 0, &[first]).await);
+        assert_eq!(waiting().await, 0);
+    }
+
+    // The device doesn't have to name all of its own.
+    let mut own = Vec::new();
+    for _ in 0..21 {
+        own.push(send(&laptop).await);
+    }
+    assert!(!again(own[20], 0, &own[1..]).await);
+    assert_eq!(waiting().await, 0);
+    // Also if the last ones never arrived.
+    let (arrived, never) = (send(&laptop).await, Uuid::new_v4());
+    assert!(!again(never, 0, &[arrived, never]).await);
+    assert_eq!(waiting().await, 0);
+
+    // One from the phone came before the last one of the laptop, and then another one after it.
+    let mut own = vec![send(&laptop).await];
+    send(&phone).await;
+    own.push(send(&laptop).await);
+    assert!(!again(own[1], 0, &own).await);
+    assert_eq!(waiting().await, 0);
+    own.push(send(&laptop).await);
+    send(&phone).await;
+    let never = Uuid::new_v4();
+    own.push(never);
+    for _ in 0..2 {
+        assert!(again(never, 0, &own).await);
+        assert_eq!(waiting().await, 2);
+    }
+    // What was on its way at the stop still starts nothing.
+    refused(post(&laptop, never).await, StatusCode::CONFLICT).await;
+
+    // Nothing that a device says leads any further than this.
+    let (elsewhere, other) = begin().await;
+    for seen in [i64::MIN, -1, 1, 1_000_000, i64::MAX] {
+        for prompts in [&own[..], &[], &[elsewhere], &[Uuid::new_v4()]] {
+            assert!(again(never, seen, prompts).await, "{seen} {prompts:?}");
+        }
+    }
+    assert_eq!(waiting().await, 2);
+    let shown = done(laptop.get(&other).await).await;
+    assert_eq!(shown["waiting"].as_array().unwrap().len(), 1);
+
+    // Once the phone took back what it sent, nothing of that goes on.
+    done(phone.post(&format!("{path}/stop"), json!({})).await).await;
+    assert_eq!(waiting().await, 0);
+    assert!(!again(never, 0, &own).await);
+
+    // The first prompt of a session.
+    let stop = format!("/prompts/{elsewhere}/stop");
+    let stop_first = async || done(laptop.post(&stop, Value::Null).await).await["late"].clone();
+    let more = json!({ "text": "And there", "id": Uuid::new_v4() });
+    done(phone.post(&format!("{other}/prompts"), more).await).await;
+    assert_eq!(stop_first().await, true);
+    let shown = done(laptop.get(&other).await).await;
+    assert_eq!(shown["waiting"].as_array().unwrap().len(), 2);
+    done(phone.post(&format!("{other}/stop"), json!({})).await).await;
+    assert_eq!(stop_first().await, false);
+}
+
 async fn sandbox_of(by: &Browser, session: &str) -> String {
     let shown = by.json(session).await;
     format!("/sandboxes/{}", shown["sandboxId"].as_str().unwrap())
@@ -1089,12 +1198,12 @@ async fn the_server_and_devices_say_which_version_they_speak() {
     ] {
         let answer = ask(Method::GET, "/machines", version).await;
         assert_eq!(answer.status(), StatusCode::OK, "{version:?}");
-        assert_eq!(answer.headers()["swarm-device-version"], "12");
+        assert_eq!(answer.headers()["swarm-device-version"], "13");
     }
     for version in ["0", "", "-1", "two", "99999999999"] {
         for path in ["/machines", "/sessions", "/questions"] {
             let answer = ask(Method::GET, path, Some(version)).await;
-            assert_eq!(answer.headers()["swarm-device-version"], "12");
+            assert_eq!(answer.headers()["swarm-device-version"], "13");
             let reason = refused(answer, StatusCode::UPGRADE_REQUIRED).await;
             assert!(reason.contains("Update the plugin"), "{reason}");
         }

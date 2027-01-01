@@ -4,6 +4,8 @@ use reqwest::Method;
 
 use super::{
     bots::Bot,
+    lost_stops::stop_again,
+    personal::latest_in,
     shared::Laptop,
     support::{
         keeper::Keeper,
@@ -368,6 +370,33 @@ async fn an_owner_answers_and_stops_like_someone_in_the_thread() {
         })
         .await;
     bot.is_done_after_questions(&thread, 3).await;
+}
+
+/// The stop of an owner got lost, and someone went on in the thread before it came again.
+#[tokio::test]
+async fn a_repeated_stop_leaves_what_the_thread_began_since() {
+    let bot = Bot::new().await;
+    bot.is_known().await;
+    let thread = bot.asks("say: Hello");
+    bot.is_done(&thread).await;
+    let session = bot.session().await;
+    let seen = latest_in(&bot.place, &session).await;
+    bot.slack.write(
+        RILEY,
+        GENERAL,
+        Some(&thread),
+        "shell: sleep 600\nsay: Never",
+    );
+    bot.slack.wait_for_state(GENERAL, &thread, "1 step").await;
+    assert!(stop_again(bot.riley(), &session, seen).await);
+    sleep(Duration::from_secs(2)).await;
+    assert!(!bot.slack.has("Stopped by"));
+    bot.slack.wait_for_state(GENERAL, &thread, "1 step").await;
+
+    let seen = latest_in(&bot.place, &session).await;
+    assert!(!stop_again(bot.riley(), &session, seen).await);
+    let stopped = "Stopped by <@URILEY>. Write here to go on.";
+    bot.slack.wait_for_state(GENERAL, &thread, stopped).await;
 }
 
 #[tokio::test]

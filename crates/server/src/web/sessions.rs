@@ -33,8 +33,10 @@ use crate::{
     repositories::Repository,
     sandboxes::Denied,
     session::Session,
-    sessions::{Answer, Asking, Author, NewPrompt, NewSession, Sessions, Shown},
-    stops::StoppedBy,
+    sessions::{
+        Answer, Asking, Author, HowToStop, NewPrompt, NewSession, Sessions, Shown, Stopped,
+    },
+    stops::{Again, StoppedBy},
     without_asking::{How, Read, Warning},
 };
 
@@ -569,6 +571,16 @@ pub struct Stop {
     /// The ID of the prompt that the device sent last, which may still be on its way. Older
     /// plugins don't say.
     last_prompt: Option<Uuid>,
+    /// Only if it tries once more, because it doesn't know whether the first time arrived.
+    if_nothing_after: Option<NothingAfter>,
+}
+
+/// As in [`Again`].
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NothingAfter {
+    seen: i64,
+    prompts: Vec<Uuid>,
 }
 
 pub async fn stop(
@@ -579,21 +591,36 @@ pub async fn stop(
     stop: Option<Body<Stop>>,
 ) -> Result<Json<Value>, Problem> {
     let stop = stop.map(|Body(stop)| stop).unwrap_or_default();
+    let last = stop.last_prompt;
+    let again = stop
+        .if_nothing_after
+        .map(|NothingAfter { seen, prompts }| Again { seen, prompts });
     let by = match uses {
         Uses::Own(by) => by,
         Uses::OfBot(..) if stop.by_agent => return Err(Problem::NOT_FOUND),
         Uses::OfBot(_, owned) => {
-            let ends = bots.stop_as_owner(&owned, stop.last_prompt).await??;
-            return Ok(Json(json!({ "ends": ends })));
+            let stopped = bots.stop_as_owner(&owned, last, again).await??;
+            return Ok(describe_stop(stopped));
         }
     };
     let who = match stop.by_agent {
         true => StoppedBy::Agent,
         false => StoppedBy::Owner,
     };
-    // Commands in the background, also those that nobody waits for.
-    let ends = sessions.stop(&by, id, who, stop.last_prompt).await??;
-    Ok(Json(json!({ "ends": ends })))
+    let stop = HowToStop {
+        last,
+        again,
+        ..HowToStop::by(who)
+    };
+    Ok(describe_stop(sessions.stop(&by, id, stop).await??))
+}
+
+fn describe_stop(stopped: Stopped) -> Json<Value> {
+    Json(match stopped {
+        // Commands in the background, also those that nobody waits for.
+        Stopped::Now { ends } => json!({ "ends": ends, "late": false }),
+        Stopped::Late => json!({ "ends": null, "late": true }),
+    })
 }
 
 /// Stops a session that a device is just creating, and doesn't have the ID of yet.
@@ -601,9 +628,8 @@ pub async fn stop_first(
     State(sessions): State<Sessions>,
     by: SignedIn,
     Ids(prompt): Ids<Uuid>,
-) -> Result<StatusCode, Problem> {
-    sessions.stop_first(&by, prompt).await??;
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<Json<Value>, Problem> {
+    Ok(describe_stop(sessions.stop_first(&by, prompt).await??))
 }
 
 async fn delete(

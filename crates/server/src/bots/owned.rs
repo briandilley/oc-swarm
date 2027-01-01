@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use sqlx::types::Json;
 use uuid::Uuid;
 
 use super::{Bot, Bots, Kind, Place, service::Words, words, works_as};
@@ -12,8 +11,8 @@ use crate::{
     identity::SignedIn,
     sandboxes::Denied,
     session::Session,
-    sessions::{Answer, Author, NewPrompt},
-    stops::StoppedBy,
+    sessions::{Answer, Author, HowToStop, NewPrompt, Stopped},
+    stops::{Again, StoppedBy},
 };
 
 const MOST_LISTED: i64 = 200;
@@ -329,23 +328,19 @@ impl Bots {
         &self,
         owned: &Owned,
         last: Option<Uuid>,
-    ) -> anyhow::Result<Result<Option<String>, Denied>> {
+        again: Option<Again>,
+    ) -> anyhow::Result<Result<Stopped, Denied>> {
         let by = match &owned.owner_account {
             Some(account) => Words::from("Stopped by ").person(account),
             None => "Stopped by my owner".into(),
         };
-        let (user, session) = (&owned.user, owned.session);
-        // Otherwise it would be about whatever the agent does next.
-        sqlx::query(
-            "UPDATE bot_threads SET note = $2 WHERE session_id = $1 AND (status IS NOT NULL
-                 OR EXISTS (SELECT 1 FROM busy_sessions b WHERE b.id = session_id))",
-        )
-        .bind(session)
-        .bind(Json(by.text(". Write here to go on.")))
-        .execute(&self.pool)
-        .await?;
-        let stopped = self.sessions.stop(user, session, StoppedBy::Owner, last);
-        let stopped = stopped.await?;
+        let stop = HowToStop {
+            last,
+            again,
+            note: Some(serde_json::to_value(by.text(". Write here to go on."))?),
+            ..HowToStop::by(StoppedBy::Owner)
+        };
+        let stopped = self.sessions.stop(&owned.user, owned.session, stop).await?;
         self.happened.notify_one();
         Ok(stopped)
     }

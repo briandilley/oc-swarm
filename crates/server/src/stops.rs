@@ -322,6 +322,55 @@ pub async fn note_who(
     Ok(())
 }
 
+/// What a stop is about that got lost on its way, and that a device sends once more. Whoever had a session go on
+/// since then doesn't want it stopped.
+pub struct Again {
+    /// The number of the last entry that the device had when someone stopped the agent.
+    pub seen: i64,
+    /// The prompts that this device sent before. Only the newest one that arrived matters, so it may leave out older
+    /// ones.
+    pub prompts: Vec<Uuid>,
+}
+
+impl Again {
+    /// Whether a person, or their local agent, wrote in a session after that. It has to be locked. What the device says
+    /// only counts for this session, and what makes no sense there only means that fewer prompts came before the stop.
+    pub async fn is_late(
+        &self,
+        change: &mut PgConnection,
+        owner: Uuid,
+        session: Uuid,
+    ) -> sqlx::Result<bool> {
+        // IDs of entries sort by when their prompts arrived. Agents of a plan can't undo a stop with their messages,
+        // and prompts that were taken back don't have it go on. A session can have fewer entries than the device saw
+        // after a restore.
+        sqlx::query_scalar(
+            r#"WITH own AS (
+                 SELECT coalesce(max(entry_id COLLATE "C"), '') AS newest FROM prompt_ids
+                 WHERE session_id = $1 AND owner_id = $2 AND id = ANY($3)
+             ), had AS (
+                 SELECT CASE WHEN $4 <= coalesce(max(number), 0) THEN $4 ELSE 0 END AS seen
+                 FROM session_entries WHERE session_id = $1
+             )
+             SELECT EXISTS (SELECT 1 FROM session_prompts, own
+                     WHERE session_id = $1 AND sender IS NULL AND id COLLATE "C" > newest)
+                 OR EXISTS (SELECT 1 FROM session_entries e, own, had
+                     WHERE session_id = $1 AND number > seen AND entry->>'type' = 'prompt'
+                         AND NOT entry ? 'message' AND (entry->>'id') COLLATE "C" > newest
+                         AND NOT EXISTS (SELECT 1 FROM session_entries d
+                             WHERE d.session_id = $1 AND d.number > e.number
+                                 AND d.entry->>'type' = 'dropped'
+                                 AND d.entry->>'id' = e.entry->>'id'))"#,
+        )
+        .bind(session)
+        .bind(owner)
+        .bind(&self.prompts)
+        .bind(self.seen)
+        .fetch_one(change)
+        .await
+    }
+}
+
 /// Whether an agent has to leave a session to its owner. That is so after they
 /// stopped it, and after any interruption. What their local agent stopped, it may continue itself.
 pub async fn only_owner_continues(

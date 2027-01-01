@@ -56,8 +56,9 @@ const ASK_EVERY_SECONDS: u32 = 3;
 /// 9 lets them have agents work without asking, and see Claude plans, add them and sign out of them.
 /// 10 lets them connect accounts at GitHub. 12 has the list of repositories and their branches, and takes the
 /// address of a repository in the body. No device speaks 11, which is only a version of the page where people approve them.
+/// 13 lets them repeat a stop that got lost. An older server would also stop what someone sent after it.
 /// It says nothing about what people approved a device for.
-const VERSION: u16 = 12;
+const VERSION: u16 = 13;
 /// Older devices are refused. Raise it only when they can't work any more. The plugin says
 /// in the same way which servers are too old for it.
 const OLDEST_DEVICE: u16 = 1;
