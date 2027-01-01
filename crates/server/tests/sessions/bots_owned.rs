@@ -7,7 +7,7 @@ use super::{
     shared::Laptop,
     support::{
         keeper::Keeper,
-        slack::{DIRECT, GENERAL, RILEY},
+        slack::{ALEX, DIRECT, GENERAL, RILEY},
     },
     *,
 };
@@ -186,6 +186,66 @@ async fn an_owner_writes_in_a_thread_from_the_swarm() {
     let reason = refused(riley.post(&path, said).await, StatusCode::CONFLICT).await;
     assert!(reason.contains("used up its tokens for today"), "{reason}");
     assert!(!bot.slack.has("Never"));
+}
+
+#[tokio::test]
+async fn only_the_owner_hears_that_a_thread_slept() {
+    let looks = [("SWARM_TEST_SLEEP_LOOKS", "1")];
+    let bot = Bot::unconnected(&looks).await.set_up().await;
+    bot.is_known().await;
+    let thread = bot.asks("shell: nohup sleep 98765 >/dev/null 2>&1 &\nsay: One");
+    bot.answers(&thread, 1).await;
+    bot.is_done(&thread).await;
+    let session = bot.session().await;
+    let falls_asleep = async || {
+        bot.place.an_hour_passes().await;
+        let asleep =
+            "SELECT (asleep_since IS NOT NULL AND reported IS NOT DISTINCT FROM 'stopped')::text
+             FROM sandboxes";
+        let sleeps = async {
+            while bot.place.home.database.text(asleep).await != "true" {
+                sleep(Duration::from_millis(200)).await;
+            }
+        };
+        timeout(Duration::from_secs(40), sleeps).await.unwrap();
+    };
+
+    // Someone in the thread wakes it up, and then its owner from the swarm.
+    for count in [2, 3] {
+        falls_asleep().await;
+        if count == 2 {
+            bot.slack.write(ALEX, GENERAL, Some(&thread), "say: Two");
+        } else {
+            bot.writes(&session, "say: Three").await;
+        }
+        let entries = turns(&bot.place, &session, 0, count).await;
+        let woke = of(&entries, "woke");
+        assert_eq!(woke.len(), count - 1, "{entries:?}");
+        let ended = "These ended when it fell asleep: sleep.";
+        assert_eq!(woke[0]["ended"], ended);
+        // It comes before the prompt, and is no turn of its own.
+        let number = |entry: &Value| entry["number"].as_i64().unwrap();
+        let prompts = of(&entries, "prompt");
+        assert_eq!(prompts.len(), count, "{entries:?}");
+        assert!(number(woke[count - 2]) > number(prompts[count - 2]));
+        assert!(number(woke[count - 2]) < number(prompts[count - 1]));
+        bot.slack
+            .wait_for("the end", |slack| {
+                let states = slack.states(GENERAL, &thread);
+                (states.len() == count && states.iter().all(|one| one.starts_with("Done.")))
+                    .then_some(())
+            })
+            .await;
+    }
+    // A state and an answer for each turn, what its owner wrote, and nothing else.
+    sleep(Duration::from_secs(4)).await;
+    let posts = bot.slack.posts(GENERAL, &thread);
+    assert_eq!(posts.len(), 7, "{posts:#?}");
+    let said = json!(posts).to_string();
+    assert!(
+        !said.contains("asleep") && !said.contains("98765"),
+        "{said}"
+    );
 }
 
 #[tokio::test]
