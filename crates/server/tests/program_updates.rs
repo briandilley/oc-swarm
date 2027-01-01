@@ -14,6 +14,7 @@ use std::{
 use serde_json::{Value, json};
 use support::{
     browser::{Browser, PASSWORD, choice, done},
+    executable::{copy_programs, write_program},
     installation::{Ended, Installation},
 };
 use tempfile::TempDir;
@@ -82,10 +83,6 @@ case "$*" in
   "image inspect -f"*) exit 1 ;;
 esac"#;
 
-fn make_executable(path: &Path) {
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 fn released(version: &str, day: &str) -> Value {
     json!({ "tag_name": format!("v{version}"), "draft": false, "prerelease": version.contains("beta"),
         "published_at": format!("{day}T00:00:00Z"), "body": "What changed" })
@@ -133,7 +130,7 @@ impl Places {
                 contents[place..place + to.len()].copy_from_slice(to.as_bytes());
             }
         }
-        fs::write(program, contents).unwrap();
+        write_program(program, contents);
     }
 
     /// As people read it.
@@ -165,8 +162,7 @@ impl Home {
         fs::create_dir(installation.path("stand-in/images")).unwrap();
         installation.has_downloads();
         fs::remove_dir_all(installation.path("deploy")).unwrap();
-        installation.write("bin/ip", "#!/bin/sh\n");
-        make_executable(&installation.path("bin/ip"));
+        installation.write_program("bin/ip", "#!/bin/sh\n");
         let files = installation.read("stand-in/address");
         let program = installation.path("installed/oc-swarm");
         fs::create_dir(installation.path("installed")).unwrap();
@@ -176,7 +172,7 @@ impl Home {
             places,
         };
         let built = home.publish(OLD, env!("CARGO_BIN_EXE_swarm-server"), "2026-12-01");
-        fs::copy(built, &home.program).unwrap();
+        copy_programs(&[built], &home.program);
         for setting in [
             "SWARM_IMAGES_FROM=registry.test".to_owned(),
             format!("SWARM_FILES_FROM={files}"),
@@ -237,8 +233,7 @@ impl Home {
         let home = &self.installation;
         let name = format!("stand-in/files/v{version}/oc-swarm-worker-linux-amd64.tar.gz");
         fs::create_dir_all(home.path("worker")).unwrap();
-        home.write("worker/swarm-worker", &WORKER.replace("$VERSION", version));
-        make_executable(&home.path("worker/swarm-worker"));
+        home.write_program("worker/swarm-worker", &WORKER.replace("$VERSION", version));
         let packed = Command::new("tar")
             .arg("-czf")
             .arg(home.path(&name))
@@ -274,8 +269,7 @@ impl Home {
             ),
             ("systemctl", &SYSTEMCTL.replace("$STATE", state)),
         ] {
-            home.write(&format!("bin/{name}"), &format!("#!/bin/sh\n{script}\n"));
-            make_executable(&home.path(&format!("bin/{name}")));
+            home.write_program(&format!("bin/{name}"), &format!("#!/bin/sh\n{script}\n"));
         }
         home.break_docker(DOCKER);
     }
@@ -527,7 +521,7 @@ async fn a_server_that_cant_change_stays_as_it_was() {
             .find(|path| path.to_str().unwrap().contains(&name))
             .unwrap();
         let script = folder.join("deploy/sign-in-link");
-        fs::write(&script, format!("#!/bin/sh\necho scripts of {name}\n")).unwrap();
+        write_program(&script, format!("#!/bin/sh\necho scripts of {name}\n"));
     }
     assert_eq!(
         home.works(&["sign-in-link", "alex"]).await,
@@ -586,7 +580,7 @@ async fn nothing_that_is_different_from_its_tag_ever_runs() {
     fs::write(&tag, right_tag.replace("v0.1.0-beta.2", "v0.1.0-beta.9")).unwrap();
     refuses("is for something else").await;
     // The right checksum, for a program that says something else about itself.
-    fs::copy(&home.program, program).unwrap();
+    copy_programs(&[&home.program], &program);
     fs::write(&tag, "no JSON").unwrap();
     refuses("says something that this program doesn't know").await;
     fs::write(&tag, right_tag).unwrap();
@@ -671,7 +665,7 @@ async fn data_that_was_kept_gets_the_server_that_it_had() {
     // Meanwhile, someone installed a newer program.
     let new = home.publish(NEW, env!("CARGO_BIN_EXE_swarm-server"), "2026-12-02");
     fs::remove_file(&home.program).unwrap();
-    fs::copy(new, &home.program).unwrap();
+    copy_programs(&[new], &home.program);
     // The one of the old version can't come now.
     let archive = place.path(&format!(
         "stand-in/files/v{OLD}/oc-swarm-linux-amd64.tar.gz"
@@ -737,15 +731,14 @@ async fn homebrew_and_root_keep_what_is_theirs() {
     let mine = home.installation.path("installed");
     let sudo = home.installation.path("bin/sudo");
     let root = |script: &str| {
-        fs::write(&sudo, format!("#!/bin/sh\n{script}\n")).unwrap();
-        make_executable(&sudo);
+        write_program(&sudo, format!("#!/bin/sh\n{script}\n"));
     };
 
     // Homebrew has a link to the program in another folder.
     let cellar = home.installation.path("Cellar/oc-swarm/1/bin");
     fs::create_dir_all(&cellar).unwrap();
     let from_homebrew = cellar.join("oc-swarm");
-    fs::copy(&home.program, &from_homebrew).unwrap();
+    copy_programs(&[&home.program], &from_homebrew);
     let before = fs::read(&from_homebrew).unwrap();
     let told = home
         .installation

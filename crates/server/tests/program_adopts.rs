@@ -28,9 +28,7 @@ impl Home {
     async fn new() -> (Self, Browser) {
         let (installation, alex) = Installation::with_alex().await;
         fs::remove_dir_all(installation.kept("")).unwrap();
-        installation.write("bin/ip", "#!/bin/sh\n");
-        let executable = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(installation.path("bin/ip"), executable).unwrap();
+        installation.write_program("bin/ip", "#!/bin/sh\n");
         let folder = installation.path("deploy");
         installation.write("stand-in/another", &format!("{}\n", folder.display()));
         installation.write("stand-in/started-as", "oc-swarm server\n");
@@ -328,9 +326,7 @@ async fn it_waits_for_an_upgrade_in_the_copy() {
         place.path("go").display(),
         env!("CARGO_BIN_EXE_swarm-server")
     );
-    place.write("next", &waits);
-    let executable = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(place.path("next"), executable).unwrap();
+    place.write_program("next", &waits);
     place.write("stand-in/next", place.path("next").to_str().unwrap());
     let adopts = async {
         let copy = "SELECT count(*) FROM pg_database WHERE datname = 'swarm_new'";

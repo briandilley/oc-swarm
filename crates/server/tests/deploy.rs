@@ -1,8 +1,12 @@
 //! What `deploy/start` decides about the network. Docker and the computer's network are
 //! stand-ins here, because neither may change for a test.
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+#[path = "support/executable.rs"]
+mod executable;
 
+use std::{fs, path::Path, process::Command};
+
+use executable::{copy_programs, write_program};
 use tempfile::TempDir;
 
 const FINGERPRINT: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -27,7 +31,7 @@ impl Computer {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
         fs::create_dir_all(computer.path("deploy")).unwrap();
         fs::create_dir_all(computer.path("bin")).unwrap();
-        for name in [
+        let files = [
             "start",
             "common.sh",
             "ready-made.sh",
@@ -36,9 +40,8 @@ impl Computer {
             "restore",
             "host",
             "sign-in-link",
-        ] {
-            fs::copy(from.join(name), computer.path("deploy").join(name)).unwrap();
-        }
+        ];
+        copy_programs(&files.map(|name| from.join(name)), &computer.path("deploy"));
         let usual = addresses.first().map(|(_, address)| {
             format!("echo '1.1.1.1 via 192.168.1.1 dev eth0 src {address} uid 1000'")
         });
@@ -78,8 +81,7 @@ impl Computer {
 
     fn program(&self, name: &str, script: &str) {
         let path = self.path("bin").join(name);
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, format!("#!/bin/sh\n{script}\n"));
     }
 
     fn start(&self, settings: &[(&str, &str)]) -> Started {
@@ -1077,11 +1079,7 @@ fn let_upgrade(home: &Computer, cases: &str) {
         esac"#
     );
     home.program("docker", &script);
-    fs::write(home.path("deploy/backup"), "#!/bin/sh\n").unwrap();
-    let executable = fs::Permissions::from_mode(0o755);
-    for script in ["backup", "start"] {
-        fs::set_permissions(home.path("deploy").join(script), executable.clone()).unwrap();
-    }
+    write_program(&home.path("deploy/backup"), "#!/bin/sh\n");
 }
 
 #[test]

@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf, time::Duration};
 
 use ed25519_dalek::SigningKey;
 use futures_util::future::join_all;
@@ -15,6 +15,7 @@ use support::{
     backend::{on_qemu, sandboxes},
     browser::{Browser, add_machine, audit, done, person, refused, set_access, set_up},
     commands::Running,
+    executable::write_program,
     home::{BEFORE_NETWORKS, Home, NETWORK_CHECK, docker, id, only, shares},
     worker::{FakeWorker, TestHost, add_host, create_code},
 };
@@ -1870,8 +1871,7 @@ impl Awake {
         let awake = Self(tempfile::tempdir().unwrap());
         let script = "#!/bin/sh\n[ \"$1 $2\" = '-i -w' ] || exit 1\necho $$ >> \"$0.starts\"\n\
                       while kill -0 \"$3\"; do /bin/sleep 0.1; done\n";
-        fs::write(awake.program(), script).unwrap();
-        fs::set_permissions(awake.program(), fs::Permissions::from_mode(0o700)).unwrap();
+        write_program(&awake.program(), script);
         awake
     }
 

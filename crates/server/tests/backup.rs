@@ -13,6 +13,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use support::{
     browser::{Browser, PASSWORD, add, choice, done, sent_file},
+    executable::write_program,
     files_inside,
     home::docker,
     installation::{Container, Ended, Installation},
@@ -202,8 +203,7 @@ async fn an_upgrade_brings_previews_to_a_name_or_changes_nothing() {
          echo \"error: unrecognized subcommand 'check-settings'\" >&2; exit 2; }}\n\
          [ -z \"${{SWARM_PREVIEW_NAME-}}${{SWARM_PREVIEW_PORTS-}}\" ] || exit 1\nexec {server} \"$@\"\n"
     );
-    fs::write(&old, program).unwrap();
-    fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&old, program);
     home.use_version(old.to_str().unwrap());
     let set = |name: &str| {
         let settings = format!("SWARM_URL=https://swarm.example.com\nSWARM_PREVIEW_NAME={name}\n");
@@ -517,9 +517,7 @@ async fn an_upgrade_moves_files_that_wait_and_going_back_loses_none() {
         home.psql(),
         home.path("moved").display(),
     );
-    home.write("ends", &ends);
-    let executable = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(home.path("ends"), executable).unwrap();
+    home.write_program("ends", &ends);
     home.write("stand-in/next", home.path("ends").to_str().unwrap());
     let failed = home.run("upgrade", &["backups"]).await;
     assert!(
@@ -559,9 +557,7 @@ async fn a_version_that_ends_at_once_is_gone_before_hosts_stop_their_work() {
     let never = format!(
         "#!/bin/sh\n[ $# != 0 ] || {{ echo 'Error: this version never starts' >&2; exit 1; }}\nexec {server} \"$@\"\n"
     );
-    home.write("never", &never);
-    let executable = fs::Permissions::from_mode(0o755);
-    fs::set_permissions(home.path("never"), executable).unwrap();
+    home.write_program("never", &never);
     home.write("stand-in/next", home.path("never").to_str().unwrap());
 
     let began = Instant::now();
@@ -654,7 +650,7 @@ async fn an_upgrade_gets_the_newest_version_of_what_its_copy_follows() {
     home.publish_beta("0.1.0-beta.2", "deploy/notes", "new")
         .await;
     let mine = format!("{script}echo Mine\n");
-    home.write("deploy/upgrade", &mine);
+    home.write_program("deploy/upgrade", &mine);
     let refused = upgrade(&["backups"]).await;
     assert!(!refused.worked && refused.text.contains("--without-update"));
     assert!(!refused.text.contains("By the new one"));
@@ -962,7 +958,7 @@ async fn a_new_copy_starts_the_script_of_an_older_version_once() {
     .await;
     home.git("fetch -q origin").await;
     home.git("reset -q --hard v0.1.0-beta.1").await;
-    home.write("deploy/start", &now);
+    home.write_program("deploy/start", &now);
     home.write("deploy/new", "");
     home.git("add -A").await;
     home.git("commit -q -m Next").await;
@@ -1007,7 +1003,7 @@ async fn a_new_copy_downloads_the_newest_version_that_is_out() {
     .await;
     home.git("fetch -q origin").await;
     home.git("reset -q --hard v0.1.0-beta.1").await;
-    home.write("deploy/download", &now);
+    home.write_program("deploy/download", &now);
     home.git("commit -q -a -m Next").await;
     home.git("push -q origin develop").await;
     let newest = home.git("rev-parse HEAD").await;
@@ -1714,8 +1710,7 @@ for one; do
   echo \"$one\" >> \"$STAND_IN/synced\"
 done
 ";
-    fs::write(&sync, log).unwrap();
-    fs::set_permissions(&sync, fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&sync, log);
     // In this order. What has another name later is only found if this comes first.
     let writes = async |script: &str, arguments: &[&str], expected: &[&str]| {
         home.write("stand-in/synced", "");

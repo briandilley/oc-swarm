@@ -1,16 +1,20 @@
 //! `release`, `update` and `version` at the top of the repository, against a repository on this disk.
 //! GitHub is a stand-in, because nothing here may publish anything.
 
+#[path = "support/executable.rs"]
+mod executable;
+
 use std::{
     cell::Cell,
     fs,
     io::{Read, Write},
     net::TcpListener,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
+use executable::{copy_programs, write_program};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -98,13 +102,11 @@ impl Project {
         project.build("first");
         let name = project.path("work/deploy/ready-made/name");
         let script = "#!/bin/sh\nset -eu\n[ -f \"$2\" ]\ngit --version >/dev/null\necho \"$1\" >> \"$GITHUB/named\"\n";
-        fs::write(&name, script).unwrap();
-        fs::set_permissions(&name, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&name, script);
         project.program("gh", GH);
         let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for name in ["release", "update", "version"] {
-            fs::copy(top.join(name), project.path("work").join(name)).unwrap();
-        }
+        let scripts = ["release", "update", "version"].map(|name| top.join(name));
+        copy_programs(&scripts, &project.path("work"));
         let folder = project.folder.path();
         run(project.git(
             folder,
@@ -124,8 +126,7 @@ impl Project {
 
     fn program(&self, name: &str, script: &str) {
         let path = self.path("bin").join(name);
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, format!("#!/bin/sh\n{script}\n"));
     }
 
     /// Nothing of the person who runs the tests gets into it, such as their settings of Git.
@@ -424,7 +425,7 @@ fn a_version_says_how_far_it_is_from_the_last_one() {
     // An archive has no Git, and may be in another repository.
     fs::create_dir(project.path("work/archive")).unwrap();
     let copy = project.path("work/archive/version");
-    fs::copy(project.path("work/version"), copy).unwrap();
+    copy_programs(&[project.path("work/version")], &copy);
     assert_eq!(project.version("work/archive"), "unknown");
 }
 

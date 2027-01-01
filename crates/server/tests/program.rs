@@ -30,9 +30,7 @@ impl Home {
         installation.has_downloads();
         let from = installation.read("deploy/.env");
         // Not every computer with these tests has it, and the shell would complain with the name of a script.
-        installation.write("bin/ip", "#!/bin/sh\n");
-        let ip = installation.path("bin/ip");
-        fs::set_permissions(ip, fs::Permissions::from_mode(0o755)).unwrap();
+        installation.write_program("bin/ip", "#!/bin/sh\n");
         // Nothing here is from a copy of the source.
         fs::remove_dir_all(installation.path("deploy")).unwrap();
         let server = env!("CARGO_BIN_EXE_swarm-server");
@@ -454,9 +452,7 @@ async fn whoever_may_not_use_docker_hears_that_and_not_that_there_is_nothing() {
     // A host needs root anyway. sudo doesn't look where someone's own programs are, so it gets the whole path. The
     // places to download from are in this user's folder, which root doesn't read.
     home.installation
-        .write("bin/sudo", "#!/bin/sh\necho \"as root: $*\"\n");
-    let sudo = home.installation.path("bin/sudo");
-    fs::set_permissions(sudo, fs::Permissions::from_mode(0o755)).unwrap();
+        .write_program("bin/sudo", "#!/bin/sh\necho \"as root: $*\"\n");
     let host = ["host", "https://192.168.1.20:8080", "--fingerprint", "3f9a"];
     let said = home.works(&host).await;
     assert!(
@@ -474,9 +470,7 @@ async fn a_program_without_downloads_says_so_before_it_changes_anything() {
         .installation
         .build_program("0.0.0+01234567", COMMIT, "");
     home.installation
-        .write("bin/sudo", "#!/bin/sh\necho 'It asked for a password'\n");
-    let sudo = home.installation.path("bin/sudo");
-    fs::set_permissions(sudo, fs::Permissions::from_mode(0o755)).unwrap();
+        .write_program("bin/sudo", "#!/bin/sh\necho 'It asked for a password'\n");
     for command in [
         &["host"][..],
         &["host", "https://192.168.1.20:8080"],

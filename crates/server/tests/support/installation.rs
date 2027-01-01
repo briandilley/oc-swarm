@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::{
     browser::{Browser, PASSWORD, choice, done},
+    executable::{copy_programs, write_program},
     home::docker,
 };
 
@@ -97,12 +98,10 @@ impl Installation {
             fs::create_dir_all(path(name)).unwrap();
         }
         let source = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for file in fs::read_dir(source.join("../../deploy")).unwrap() {
-            let file = file.unwrap();
-            if file.file_type().unwrap().is_file() && file.file_name() != ".env" {
-                fs::copy(file.path(), path("deploy").join(file.file_name())).unwrap();
-            }
-        }
+        let files = fs::read_dir(source.join("../../deploy")).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let files = files.filter(|file| file.is_file() && !file.ends_with(".env"));
+        copy_programs(&files.collect::<Vec<_>>(), &path("deploy"));
         symlink(source.join("tests/support/compose.sh"), path("bin/docker")).unwrap();
         let container = docker(&[
             "run",
@@ -157,12 +156,10 @@ impl Installation {
             ),
         );
         // Where `start` asks for the time zone.
-        installation.write(
+        installation.write_program(
             "bin/readlink",
             "#!/bin/sh\necho /usr/share/zoneinfo/Europe/Berlin\n",
         );
-        let executable = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(installation.path("bin/readlink"), executable).unwrap();
         installation.write("deploy/secrets/database-password", "test");
         installation.type_in("");
         let server = env!("CARGO_BIN_EXE_swarm-server");
@@ -205,6 +202,11 @@ impl Installation {
 
     pub fn write(&self, name: &str, contents: &str) {
         fs::write(self.path(name), contents).unwrap();
+    }
+
+    /// The same for what is started afterwards.
+    pub fn write_program(&self, name: &str, contents: &str) {
+        write_program(&self.path(name), contents);
     }
 
     pub fn read(&self, name: &str) -> String {
@@ -327,8 +329,7 @@ impl Installation {
             format!("\n# release for tests\nversion {version}\ncommit {commit}\n{lines}")
                 .into_bytes(),
         );
-        fs::write(&program, contents).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&program, contents);
         program
     }
 
@@ -395,15 +396,14 @@ impl Installation {
         let _ = fs::remove_file(&docker);
         let real = real.display();
         let program = format!("#!/bin/sh\nreal={real}\n{script}\nexec \"$real\" \"$@\"\n");
-        fs::write(&docker, program).unwrap();
-        fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&docker, program);
     }
 
     /// Runs this one too, after what is there.
     pub fn also_break_docker(&self, script: &str) {
         let docker = self.read("bin/docker");
         let (first, last) = docker.rsplit_once("\nexec ").unwrap();
-        self.write("bin/docker", &format!("{first}\n{script}\nexec {last}"));
+        self.write_program("bin/docker", &format!("{first}\n{script}\nexec {last}"));
     }
 
     /// Ends the next script with everything it started, right before it uses Docker for the
@@ -443,8 +443,7 @@ impl Installation {
             "#!/bin/sh\n[ $# = 0 ] || {{ echo \"error: unexpected argument '$1' found\" >&2; exit 2; }}\n\
              exec {server}\n"
         );
-        fs::write(&program, text).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&program, text);
         self.use_version(program.to_str().unwrap());
     }
 
@@ -470,9 +469,8 @@ impl Installation {
             psql.replacen("docker", "$docker", 1),
             env!("CARGO_BIN_EXE_swarm-server"),
         );
-        self.write(name, &program);
+        self.write_program(name, &program);
         let path = self.path(name);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path.to_str().unwrap().to_owned()
     }
 
@@ -509,9 +507,7 @@ impl Installation {
     /// Makes the source here a copy of a repository on this disk, which has no version yet.
     pub async fn comes_from_git(&self) {
         let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for name in ["update", "version"] {
-            fs::copy(top.join(name), self.path(name)).unwrap();
-        }
+        copy_programs(&[top.join("update"), top.join("version")], &self.path(""));
         self.write(
             ".gitignore",
             "/*\n!/deploy\n!/update\n!/version\n/deploy/secrets\n/deploy/.env\n",
