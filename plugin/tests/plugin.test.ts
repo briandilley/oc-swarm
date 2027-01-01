@@ -1769,7 +1769,9 @@ test("without the plugin, OpenCode and its sessions are as before", async () => 
     await terminal.type("!")
     await terminal.command("echo without-$((40 + 5))")
     await terminal.shows("without-45")
-    await terminal.command("/swarm-list")
+    // Not as a command, because nothing offers it any more.
+    await terminal.type("/swarm-list")
+    await terminal.enter()
     await sleep(1_000)
     assert.doesNotMatch(terminal.line(), /Remote sessions|List your/)
   }

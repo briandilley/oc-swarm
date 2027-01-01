@@ -183,7 +183,7 @@ export class Computer {
       name: "xterm-256color",
       cols: COLUMNS,
       rows: ROWS,
-    }))
+    }), () => this.whyNot())
     this.open.push(terminal)
     // The model appears once OpenCode is ready to work.
     const ready = async () => {
@@ -200,7 +200,8 @@ export class Computer {
     return terminal
   }
 
-  /** What may have kept OpenCode from starting. Its log, which its service writes to too, is kept with the screens. */
+  /** What may have kept OpenCode from starting, or from loading a plugin. Its log, which its service writes to too, is
+   * kept with the screens. */
   private async whyNot() {
     const log = await readFile(join(this.home, ".local/share/opencode/log/opencode.log"), "utf8").catch(() => "")
     const kept = join(captures, `opencode-${Date.now()}.log`)
@@ -213,7 +214,8 @@ export class Computer {
       return `lock ${name}, ${Math.round((Date.now() - mtimeMs) / 1000)} s old, of ${by.replace(/\s+/g, " ")}`
     })
     const last = log.trimEnd().split("\n").slice(-15).map((line) => line.slice(0, 300))
-    return [...(await Promise.all(held)), `The end of ${kept}:`, ...last].join("\n")
+    const has = JSON.parse(await readFile(this.settings, "utf8")) as { plugins?: unknown }
+    return [`plugins ${JSON.stringify(has.plugins)}`, ...(await Promise.all(held)), `The end of ${kept}:`, ...last].join("\n")
   }
 
   /** Also what a failed test left open, which would go on asking the server. */
@@ -232,11 +234,13 @@ export class Terminal {
   private readonly screen = new xterm.Terminal({ cols: COLUMNS, rows: ROWS, allowProposedApi: true })
   private readonly program: IPty
   private readonly exited: Promise<void>
+  private readonly whyNot: () => Promise<string>
   /** Everything that OpenCode sent to the terminal, with its control sequences. */
   raw = ""
 
-  constructor(program: IPty) {
+  constructor(program: IPty, whyNot = async () => "") {
     this.program = program
+    this.whyNot = whyNot
     this.exited = new Promise((resolve) => program.onExit(() => resolve()))
     program.onData((data) => {
       this.raw += data
@@ -366,11 +370,29 @@ export class Terminal {
 
   async command(name: string) {
     await this.type(name)
-    // Ours are there a moment after the screen, and Enter would send the name as a prompt until then. While they
-    // arrive, OpenCode can also lose an Enter for its own.
-    const listed = new RegExp(`${name} {2,}\\S`)
-    if (/^\/(swarm|models|plugins)/.test(name)) for (let i = 0; i < 100 && !listed.test(this.text()); i++) await sleep(50)
+    if (/^\/(swarm|models|plugins)/.test(name)) await this.lists(name)
     await this.enter()
+  }
+
+  /** Waits until OpenCode offers a command that was typed. Ours are there a moment after the screen, and Enter would
+   * send the name as a prompt until then. While they arrive, OpenCode can also lose an Enter for its own. */
+  private async lists(name: string) {
+    const listed = new RegExp(`${name} {2,}\\S`)
+    const comes = async (patience: number) => {
+      const deadline = Date.now() + patience
+      while (!listed.test(this.text())) {
+        if (Date.now() > deadline) return false
+        await sleep(50)
+      }
+      return true
+    }
+    if (await comes(PATIENCE)) return
+    const before = this.text()
+    // Tells a list that is out of date from a plugin that isn't there.
+    await this.control("u")
+    await this.type(name)
+    const again = (await comes(5_000)) ? "only after typing it again" : "also not after typing it again"
+    throw new Error(`OpenCode never offered ${name}, ${again}:\n${before}\n${await this.whyNot().catch(String)}`)
   }
 
   async close() {
