@@ -214,6 +214,7 @@ try {
   await stills("plan")
   await stills("usage")
   await stills("bot")
+  await stills("repositories")
 } finally {
   await browser.close()
 }

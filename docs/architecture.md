@@ -450,6 +450,16 @@ them. Only the host's administrator could read that.
 
 ## How a session starts from a repository
 
+People choose one from a list of all that their accounts at GitHub reach (`git/listing.rs`), or enter any address. The server asks GitHub for that list, up to
+2,000 repositories for each account, and keeps it in memory for a minute. The names of private repositories are secrets of their owner. So the
+list is never saved or logged, administrators can't see that there is one, and a device gets it only if its owner approved it for that. When an account is
+disconnected or its login ends, its list is gone at once, also one that GitHub still answers. Together, all lists have room for 40,000 repositories. The
+oldest go first. Requests have names of repositories in the body, because a proxy in front of the server may write addresses into its log.
+
+Before the start, the server also says what it knows to be in the way: the network rules of the machine, no account that reaches the
+repository, or one that isn't on for this sandbox. It asks only GitHub. It never contacts another Git host itself, or people could look around in its
+network that way. None of this refuses the start.
+
 1. The server checks the address and branch and saves them with the session. Only `https://`
    addresses without a password work, and not those of private networks. For a private repository
    at GitHub, the sandbox [asks for a login](#how-git-gets-a-login). One without the connection

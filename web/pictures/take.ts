@@ -56,7 +56,7 @@ const PICTURES: Record<string, Picture> = {
   "new-session": {
     as: riley,
     path: "/sessions/new",
-    shows: "Start a session",
+    shows: "Connect GitHub to see your repositories",
     first: async (page) => {
       await page.getByLabel("Prompt").fill("Add a page that compares two greenhouses.")
       await page.getByRole("combobox", { name: "AI connection" }).click()

@@ -49,8 +49,14 @@ is removed like this.
 Press **Start session**. Choose a machine, an [AI connection](ai.md) and a model, and write what the agent should do. You can
 close the browser while it works.
 
-**To work on existing code,** enter the address of a Git repository, and a branch if
-you don't want its usual one. The sandbox clones it before the agent starts. If cloning fails, the session's page
+**To work on existing code,** choose one of your repositories under **Git repository**, or paste any address. All that your
+[accounts at GitHub](#your-repositories-at-github) reach are in the list, and those that you used in the last 30 days come first. Type to find one. It's the same
+[as in OpenCode](opencode.md#choose-a-repository), with the same addresses. Choose a branch if you don't want the usual one.
+
+Without an account, **Connect GitHub to see your repositories** leads to the page for that. **Back to your new session** then has everything
+that you had filled in, except files. If something can't work on this machine, the page says so before you start.
+
+The sandbox clones the repository before the agent starts. If that fails, the session's page
 says why and lets you try again.
 
 - The clone has the last 50 commits. An agent that needs more can run `git fetch --unshallow`.

@@ -10,7 +10,7 @@ native to [OpenCode](https://opencode.ai/), and has no fork of it:
   can [try new versions](updates.md#try-a-newer-version-of-opencode) as soon as they come out.
 
 - [Connect it](#connect-it)
-- [Work with a remote agent](#work-with-a-remote-agent), [send files](#send-files), [change the model](#change-the-model)
+- [Work with a remote agent](#work-with-a-remote-agent), [choose a repository](#choose-a-repository), [send files](#send-files), [change the model](#change-the-model)
 - [Let an agent work without asking](#let-an-agent-work-without-asking)
 - [Let your local agent do it](#let-your-local-agent-do-it), and [plans for several agents](#plans-for-several-agents)
 - [Share your tools](#share-your-tools) and [use ports of a sandbox](#use-ports-of-a-sandbox)
@@ -64,10 +64,9 @@ says so. Choosing a ChatGPT plan signs you in right away and goes on. Choosing a
 
 **Check what it will work on.** The agent gets a fresh copy of your repository, not the folder on your laptop. Before anything starts,
 OpenCode shows which repository and branch it suggests, and warns you about changes you haven't committed or pushed yet. Commit and push
-what the agent needs. Then press Enter to start, or choose **Change** for another repository or branch. Nothing about your repository
-leaves your computer before your first prompt. Only if you connected several accounts at GitHub, the swarm's server hears its address once
-you press Enter, and OpenCode may ask which account to use. If the repository is private, run `/swarm-github` first and
-[connect GitHub](sessions.md#your-repositories-at-github).
+what the agent needs. Then press Enter to start, or choose **Change** for [something else](#choose-a-repository). Nothing about your repository
+leaves your computer before you press Enter. Then the swarm's server hears its address, to see whether anything is in the way there. OpenCode
+says so before the session starts, and asks which of your accounts at GitHub to use if several fit equally well.
 
 Such a session works in your own sandbox on that machine. To give one a new sandbox, for code that you don't trust, start it on the
 web page.
@@ -133,6 +132,40 @@ OpenCode can show one while you use another window. Turn that on for OpenCode an
 ```
 
 You get one when a remote agent needs your answer, and when one has worked for hours without you.
+
+## Choose a repository
+
+An agent can start with any repository, not only the one you have open. Run `/swarm`, choose a machine, an AI connection and a model, and then
+**Change**:
+
+![The list of repositories in OpenCode](../pictures/opencode-repositories.png)
+
+- **Your repositories at GitHub** are in this list, also private ones and those of your organizations, from all your
+  [connected accounts](sessions.md#your-repositories-at-github). First come those that you started a session from in the last 30 days, and then those that changed last.
+  Type part of a name to find one. They come in while the list is open already.
+- **Or paste any address:** from the address line of your browser, for `git clone` or for SSH, or just `alex/shop` for one at GitHub. If it's the page of a branch or a
+  file there, OpenCode takes that branch too. For a pull request or a commit, it asks for the branch.
+- **Then choose a branch,** or press Enter for the usual one. You can type any other name.
+
+OpenCode then shows what the session starts with, and what can't work: the machine's network rules don't allow that address, none of your accounts reaches
+the repository, or the account isn't turned on for your sandbox there. You can start anyway.
+
+**If something is missing in the list,** it says why, and choosing that line helps:
+
+| It says | What to do |
+| --- | --- |
+| **Connect GitHub to see your repositories** | Connect an account. Then the list is back |
+| **Approve this device again to see your repositories** | You approved this computer before it could see the names of all your repositories. Until you do, you can paste addresses |
+| **The login of … ended** | Connect that account again. The repositories of your others are there |
+| **… wants you to sign in there first** | That organization has a sign-in of its own. Sign in at `github.com/orgs/NAME/sso`, and connect your account again |
+| **GitHub isn't answering, so your repositories aren't here** | Choose it to try again, or paste an address |
+| **Your server needs an update to list your repositories** | Ask whoever runs it to [update it](updates.md). Until then, paste an address. If you have several accounts, OpenCode then asks each time which one to use |
+
+The list has up to 2,000 repositories of each account, and 500 branches of each repository. You can still paste and type all others. **Private repositories only work at GitHub.** At other Git hosts,
+only public ones do.
+
+No tool gives this list to an agent. But programs on your computer that can read the plugin's login could get it too, and the page where you
+approve the computer says so.
 
 ## Send files
 

@@ -129,7 +129,7 @@ async function laptop(repository: string, localAi: number) {
   })
   await writeFile(join(computer.home, ".config/opencode/cli.json"), JSON.stringify({ attention: { notifications: false } }))
   const started = await start({ server: swarm.url }, "laptop")
-  await riley("POST", "/device-requests/answer", { code: started.code, approve: true, page: 11 })
+  await riley("POST", "/device-requests/answer", { code: started.code, approve: true, page: 12 })
   const answer = await progress({ server: swarm.url }, started.secret)
   assert.ok(answer.state === "approved")
   await mkdir(dirname(computer.account), { recursive: true, mode: 0o700 })
@@ -454,6 +454,33 @@ try {
   await bot.terminal.shows("Everyone in the Slack thread reads what you write here.")
   await bot.take("opencode-bot")
   await bot.save()
+  await first.closeAll()
+
+  // Everything that Riley's accounts at GitHub reach.
+  for (const account of ["riley-example", "riley-work"]) {
+    await riley("POST", "/git-connections/new", {})
+    swarm!.enterCode(account)
+    const { id } = await until(account, async () => {
+      const now = await riley("GET", "/git-connections/new")
+      return now.state === "connected" && now
+    })
+    await riley("PATCH", `/git-connections/${id}`, { confirmed: true, personal: true })
+  }
+  const list = new Scene("repositories", first)
+  await list.ready()
+  await list.terminal.command("/swarm")
+  await list.terminal.shows("New session on")
+  await list.terminal.command(TOWER)
+  await list.terminal.shows("Which AI connection should it use?")
+  await list.terminal.command("Shared")
+  await list.terminal.shows(`Model for ${SHARED}`)
+  await list.terminal.command("Qwen")
+  await list.terminal.shows("starts with a new clone")
+  await list.terminal.type("\x1b[D")
+  await list.terminal.enter()
+  await list.terminal.shows("greenhouse/seeds")
+  await list.take("opencode-repositories")
+  await list.save()
   await first.closeAll()
   assert.deepEqual(ai.unknown, [])
 } finally {

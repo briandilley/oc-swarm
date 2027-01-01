@@ -69,6 +69,9 @@ out the second name and its ports. With others, make sure that the proxy
 If more people use their phones at the same moment than there is room for, the others wait, and their page says why.
 Give it more memory with `SWARM_PHONES_MEMORY`.
 
+**The app can't start a session from a repository.** For that, open the swarm's web page on your phone, choose [one of your repositories](sessions.md#start-a-session)
+there, and go on with the session in the app.
+
 **If a phone may not use your GitHub accounts,** it was added before the swarm had them. Sign out all such phones under "Where you're signed in",
 and add them again. Until then, no phone of yours works in sandboxes that have the login, or starts from your private repositories.
 

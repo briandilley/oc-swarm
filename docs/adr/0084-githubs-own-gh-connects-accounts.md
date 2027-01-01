@@ -94,6 +94,13 @@ connection with an app stays.
 **Phones are the same,** and the page where people add them says it. All phones of a person work through one OpenCode, so the server can't tell
 them apart. It only lets them use accounts once each of them was added since then. People sign out the older ones, and add them again.
 
+**The list of all repositories needs version 12 of that page.** Version 10 lets a device start from every repository, but doesn't say that it sees all
+their names. A device that was approved for 10 can do everything else as before. Browsers always get the list, and phones never do.
+
+**We can't keep the list from other programs on the same computer.** Each can read the token of OpenCode there
+([ADR 0017](0017-devices-sign-in-with-a-code.md)), and the server can't tell who asks with it. So the page says that such programs can see
+the names too. What we do is less: no tool gives the list to an agent, and it is only in the part of the plugin that draws the terminal.
+
 ## What was seen at the real GitHub
 
 On December 29, 2026, with `gh` 2.108.0, one account and none of our code: the login ended after 8 hours, and had the rights `gist`, `read:org`,

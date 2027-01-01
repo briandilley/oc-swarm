@@ -32,6 +32,7 @@ import type {
   Status,
 } from "../src/api.ts"
 import type { Listening, Opened, Previews } from "../src/pages/ports.tsx"
+import type { Repositories } from "../../plugin/src/repositories.ts"
 import type { Warning } from "../../plugin/src/without-asking.ts"
 import { agentText, preview } from "./agent-text.ts"
 import type { Shared } from "../src/pages/shared-previews.tsx"
@@ -586,6 +587,7 @@ const both = {
   [`GET /ai-connections/${WORK_KEY}/models`]: [{ id: "mistralai/devstral-medium", name: "Mistral: Devstral Medium" }] satisfies Model[],
   [`GET /ai-connections/${SHARED}/models`]: sharedModels,
   "GET /git-connections": [] satisfies GitConnection[],
+  "GET /git-connections/repositories": { repositories: [], accounts: [] } satisfies Repositories,
   "GET /machines": machines,
   "GET /sandboxes": [],
   "GET /sessions": sessions,
