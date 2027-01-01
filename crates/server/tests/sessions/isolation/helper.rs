@@ -355,8 +355,13 @@ async fn answer(mut stream: Stream, lie: Lie, asked: Arc<Mutex<BTreeSet<&'static
             let _ = timeout(LONGEST, copy(&mut stream, &mut ignored)).await;
         }
         Lie::Forever(body) => {
-            let reply = reply(body);
-            while streams::write(&mut stream, &reply).await.is_ok() {}
+            let (reply, mut some) = (reply(body), Vec::new());
+            // Many small ones go out together. One by one, they keep this program so busy that it doesn't hear
+            // the next question for longer than anyone waits.
+            while some.len() < 4096 {
+                streams::write(&mut some, &reply).await.unwrap();
+            }
+            while stream.write_all(&some).await.is_ok() && stream.flush().await.is_ok() {}
         }
         Lie::Bytes(bytes) => {
             let _ = stream.write_all(&bytes).await;
