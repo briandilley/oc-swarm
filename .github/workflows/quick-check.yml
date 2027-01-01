@@ -61,11 +61,11 @@ jobs:
       - name: Plugin
         if: ${{ !cancelled() }}
         working-directory: plugin
-        # The others need a server and hosts, or a whole OpenCode.
+        # What starts a server needs PostgreSQL. `npm` and `phones` need a whole OpenCode.
         run: |
           npm ci --no-audit --no-fund
           npm run check
-          ls tests/*.test.ts | grep -vE '/(local-agents|npm|phones|plans|plugin|remote|shared-models)\.' | xargs node --test
+          grep -L web/tests/swarm tests/*.test.ts | grep -vE '/(npm|phones)\.' | xargs node --test
 
   mac:
     name: A Mac as a host and a server
