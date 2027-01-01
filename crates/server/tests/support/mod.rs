@@ -50,6 +50,9 @@ use tokio::{
 };
 
 pub const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a server may take until its database is ready. In a new one it makes everything first, which takes
+/// many times as long while other tests do the same.
+const LONGEST_START: Duration = Duration::from_secs(60);
 
 pub fn postgres() -> String {
     std::env::var("TEST_POSTGRES").expect("run the tests with ./check, which starts PostgreSQL")
@@ -391,7 +394,7 @@ impl Server {
     }
 
     pub async fn wait_for_ready(&self, expected: u16) {
-        timeout(PATIENCE, async {
+        timeout(LONGEST_START, async {
             while self.status("/ready").await != expected {
                 sleep(Duration::from_millis(50)).await;
             }
