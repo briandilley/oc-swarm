@@ -192,6 +192,21 @@ test("the app says which sessions work without asking, and where to change that"
   ])
 })
 
+test("the app says that a prompt woke the sandbox, and what ended there", async () => {
+  const { server } = phones
+  const woke: Entry = { type: "woke", ended: "These ended when it fell asleep: node." }
+  const says = "Your sandbox was asleep. It wakes up first, and then the agent starts by itself. These ended when it fell asleep: node."
+  server.start("slept")
+  server.happens("slept", woke)
+  server.turn("slept", "Begin", "Done")
+  const { id } = await eventually("it appears", () => phones.local("slept"))
+  assert.deepEqual(await phones.shown(id), [says, "> Begin", "Done"])
+  server.happens("slept", woke)
+  server.turn("slept", "Go on", "Done again")
+  await eventually("it goes on", async () => (await phones.shown(id)).at(-1) === "Done again")
+  assert.deepEqual((await phones.shown(id)).slice(3), ["> Go on", says, "Done again"])
+})
+
 test("a session that can't be read keeps no other one away, and comes later", async () => {
   const { server } = phones
   server.broken.add("broken")

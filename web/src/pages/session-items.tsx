@@ -28,7 +28,7 @@ import { memo, type ReactNode } from "react"
 import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
-import { answerOf, changeOf, inputs, NO_PICTURES, notRun, PICTURES, type PromptFile, UNASKED, whatRan } from "../../../plugin/src/conversation"
+import { answerOf, changeOf, inputs, NO_PICTURES, notRun, PICTURES, type PromptFile, UNASKED, wakingOf, whatRan } from "../../../plugin/src/conversation"
 import { inLine, visible } from "../../../plugin/src/text"
 import type { Item, Settled, Tool, Unasked } from "../conversation"
 import { size, When } from "../parts"
@@ -85,6 +85,12 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }) {
               <When at={item.at} />
             </>
           )}
+        </Text>
+      )
+    case "woke":
+      return (
+        <Text size="sm" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+          {wakingOf(item)}
         </Text>
       )
     case "model":

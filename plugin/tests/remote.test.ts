@@ -4092,17 +4092,45 @@ test("the answer to a prompt that wakes a sandbox up says so, and what ended the
       stateOf({ ...asleep, stopping }),
       /^It is done\. Its sandbox is asleep, and the next prompt wakes it up\. These ended when it fell asleep: .*sleep/,
     )
-  const says = "Your sandbox was asleep. It wakes up now, and your prompt starts by itself."
-  await session.send("Good morning")
-  await session.ends(new RegExp(`^Agent: ${says} These ended when it fell asleep: .*sleep.* \\| Good morning$`))
+  const remote = await session.remote()
+  const says = "Your sandbox was asleep\\. It wakes up first, and then the agent starts by itself\\."
+  const ended = "These ended when it fell asleep: [^|]*sleep[^|]*"
+  /** Sends a prompt, and keeps back whatever the plugin asks about sessions after it until the sandbox runs again. */
+  const wakes = async (from: typeof session, text: string) => {
+    const asks = cable.hold("GET /api/device/sessions/")
+    await from.send(text)
+    const letGo = await asks
+    await until("awake", async () => !(await alex("GET", `/sessions/${remote}`)).sandboxState)
+    letGo()
+  }
+  await wakes(session, "Good morning")
+  await session.ends(new RegExp(`^Agent: ${says} ${ended} \\| Good morning$`))
   await session.send("And now")
   await session.ends("Agent: And now")
 
   // Another session in the same sandbox.
-  await fallsAsleep(await session.remote())
+  await session.send("$ sleep 98765 >/dev/null 2>&1 &")
+  await allow(session)
+  await session.ends(/^Agent: \[shell/)
+  await fallsAsleep(remote)
   const other = await onMachine()
-  await other.send("Anew")
-  await other.ends(new RegExp(`^Agent: ${says}.* \\| Anew$`))
+  await wakes(other, "Anew")
+  await other.ends(new RegExp(`^Agent: ${says} ${ended} \\| Anew$`))
+
+  // An older server doesn't say it in the conversation, so the plugin asks, as long as the sandbox takes to start.
+  await fallsAsleep(remote)
+  swarm.database(`CREATE FUNCTION leave_out() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+    CREATE TRIGGER older BEFORE INSERT ON session_entries FOR EACH ROW WHEN (NEW.entry->>'type' = 'woke')
+      EXECUTE FUNCTION leave_out();
+    CREATE FUNCTION take_long() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(5); RETURN NEW; END';
+    CREATE TRIGGER slow BEFORE UPDATE ON sandboxes FOR EACH ROW
+      WHEN (OLD.asleep_since IS NOT NULL AND NEW.reported = 'running') EXECUTE FUNCTION take_long()`)
+  try {
+    await session.send("Older")
+    await session.ends(/^Agent: Your sandbox was asleep\. It wakes up now, and your prompt starts by itself\.[^|]* \| Older$/)
+  } finally {
+    swarm.database("DROP FUNCTION leave_out CASCADE; DROP FUNCTION take_long CASCADE")
+  }
 })
 
 test("undoing touches no file here, and the next prompt says what it means", async () => {
@@ -4388,7 +4416,7 @@ test("in the terminal, /swarm opens a machine in a tab, and /new goes back to th
   await terminal.shows("Your sandbox is asleep. Its files are safe. Your next prompt wakes it up.")
   await terminal.capture("native-asleep")
   await terminal.command("Good morning")
-  await terminal.shows("Your sandbox was asleep. It wakes up now, and your prompt starts by itself.")
+  await terminal.shows("Your sandbox was asleep. It wakes up first, and then the agent starts by itself.")
   assert.ok(!terminal.text().includes("Your sandbox is"), terminal.text())
   await terminal.capture("native-waking")
   await until("the answer", async () => terminal.text().split("Good morning").length === 3)

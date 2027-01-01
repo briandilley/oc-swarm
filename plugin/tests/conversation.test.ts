@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { add, answerOf, changeOf, EMPTY, type Entry, inLineAt, isEarly, notRun, whatRan } from "../src/conversation.ts"
+import { add, answerOf, changeOf, EMPTY, type Entry, inLineAt, isEarly, notRun, wakingOf, whatRan } from "../src/conversation.ts"
 
 test("a prompt that an agent had read before a restore shows once, where it was read", () => {
   const entries: Entry[] = [
@@ -143,6 +143,18 @@ test("what a subagent ran without asking shows with all that was kept of it", ()
   const [refused] = add({ ...EMPTY, items: [ran({ input: {} })] }, [{ type: "settled", id: "per_1", answer: "refuse", reason }]).items
   assert.ok(refused?.kind === "unasked" && refused.settled)
   assert.equal(notRun(refused.settled), "Didn't run: This is too long.")
+})
+
+test("a conversation says that the sandbox was asleep, and what ended there", () => {
+  const ended = "These ended when it fell asleep: node, a\u202eb."
+  const entries = [{ type: "woke", since: "2026-12-30T12:00:00Z", ended, number: 1 }, { type: "woke", ended: 5, number: 2 }] as unknown as Entry[]
+  const { items, working } = add(EMPTY, entries)
+  assert.equal(working, false)
+  const [slept, quiet] = items
+  assert.ok(slept?.kind === "woke" && quiet?.kind === "woke")
+  const says = "Your sandbox was asleep. It wakes up first, and then the agent starts by itself."
+  assert.equal(wakingOf(slept), `${says} These ended when it fell asleep: node, a⟨U+202E⟩b.`)
+  assert.equal(wakingOf(quiet), says)
 })
 
 test("a change of whether the agent asks says who chose it, and what it answered", () => {

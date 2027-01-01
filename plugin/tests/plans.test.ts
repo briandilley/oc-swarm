@@ -293,9 +293,10 @@ test("a chat hears what lasts, and nothing of what Alex talks about with an agen
   // It went on since the server was asked.
   assert.equal(now(idle, says(brief, done, { type: "started" })).key, "")
 
-  // What Alex chose since then doesn't change that.
+  // What Alex chose since then doesn't change that, nor that the sandbox slept.
   const chose: Entry = { type: "without-asking", number: 8, on: true, by: "owner" }
   assert.equal(now(idle, says(brief, done, chose)).key, "done:p1")
+  assert.equal(now(idle, says(brief, done, { type: "woke", number: 8 })).key, "done:p1")
 
   const limit = { session: session({ state: "idle", stoppedBecause: "Your plan has reached its limit." }) }
   const noted = { session: session({ state: "idle", stoppedNote: "You stopped this agent." }) }

@@ -1,6 +1,6 @@
 // Turns what happened in a remote session into messages of OpenCode, for sessions that nobody opened there before.
 
-import { add, changeOf, EMPTY, type Entry, type Item } from "./conversation.ts"
+import { add, changeOf, EMPTY, type Entry, type Item, wakingOf } from "./conversation.ts"
 import { instead, messageId, sayWho } from "./native-session.ts"
 import { inLine } from "./text.ts"
 
@@ -96,6 +96,8 @@ function partOf(item: Item, created: number, page?: string) {
       return { type: "text", text: `Now with ${inLine(item.model)} (${inLine(item.connection)}).` }
     case "without-asking":
       return { type: "text", text: changeOf(item, page) }
+    case "woke":
+      return { type: "text", text: wakingOf(item) }
     case "tool": {
       const input = typeof item.input === "object" && item.input && !Array.isArray(item.input) ? item.input : {}
       const text = item.result?.text ?? "It ended before it was done."

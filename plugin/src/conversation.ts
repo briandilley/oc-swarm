@@ -2,7 +2,7 @@
 // use this file too, so it only needs what every browser has.
 
 import { type Link, Pace } from "./link.ts"
-import { asName } from "./text.ts"
+import { asName, visible } from "./text.ts"
 
 /** What the person decided about something the agent asked. */
 export type Answer = "once" | "session" | "refuse"
@@ -42,6 +42,8 @@ export type Entry = { number?: number } & (
   /** From here on, the agent works without asking, or asks first again. `by` says who or what changed that, `device`
    * from where if not in a browser, and `at` when. */
   | { type: "without-asking"; on: boolean; by?: string; device?: string; at?: string }
+  /** The sandbox slept, and what comes next wakes it up. `ended` says what ended there, if anything did. */
+  | { type: "woke"; ended?: string }
   /** All texts that are still being written, as far as they are. */
   | { type: "writing"; texts: { id: string; text: string }[]; place?: number; limited?: boolean }
   /** The agent waits until a shared model has a free place, or 0 for no longer. 1 comes next. It
@@ -154,6 +156,11 @@ function why({ on, by, device }: Extract<Item, { kind: "without-asking" }>) {
   return by === "owner" ? `${what} You chose that${device ? ` on “${asName(device)}”` : ""}.` : what
 }
 
+/** Says why the agent takes a while, and what it doesn't find any more. It stays in the conversation, so it also has to
+ * be right later, and for a message of another agent. */
+export const wakingOf = ({ ended }: { ended?: string }) =>
+  `Your sandbox was asleep. It wakes up first, and then the agent starts by itself.${ended ? ` ${visible(ended)}` : ""}`
+
 /** What a reason does. The agent goes on without a shared tool either way. */
 export const REFUSING = {
   own: "The agent reads it and tries something else. Without one, it stops.",
@@ -263,6 +270,7 @@ export type Item =
   | { kind: "ended"; id: string; problem?: string }
   | { kind: "model"; id: string; model: string; connection: string }
   | { kind: "without-asking"; id: string; on: boolean; by?: string; device?: string; at?: string }
+  | { kind: "woke"; id: string; ended?: string }
 
 export type Conversation = {
   items: Item[]
@@ -303,6 +311,7 @@ const NEEDS: Record<Entry["type"], string[]> = {
   settled: ["id", "answer"],
   unasked: ["id", "name"],
   "without-asking": [],
+  woke: [],
   writing: [],
   line: [],
   more: ["id", "text"],
@@ -520,6 +529,9 @@ export function add(before: Conversation, entries: Entry[]): Conversation {
         })
         break
       }
+      case "woke":
+        items.push({ kind: "woke", id: `woke-${entry.number}`, ...(isText(entry.ended) && { ended: entry.ended }) })
+        break
       case "text":
       case "thinking": {
         goOn(replyOf(entry.id))

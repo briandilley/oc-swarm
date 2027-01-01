@@ -77,7 +77,9 @@ The session shows the model that the next prompt uses, also after another device
 - **If another device chose first, the prompt stays here.** The session shows that choice, and says so.
 
 When a prompt wakes up a [sleeping sandbox](0045-unused-sandboxes-sleep.md), its answer says so first and names the
-programs that ended, because that reaches every client. Until then, only our part of the terminal can say that the sandbox
+programs that ended, because that reaches every client. The plugin finds both in the conversation, where the server
+[wrote them](0045-unused-sandboxes-sleep.md#what-sleep-ends). With an older server, it asks right after the prompt, and
+says nothing if the sandbox runs again by then. Until then, only our part of the terminal can say that the sandbox
 is asleep. A plugin can't show that anywhere else without adding messages that nobody asked for.
 
 ### Everything appears, whatever began it

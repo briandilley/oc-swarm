@@ -103,7 +103,8 @@ it allows nothing.
 **Nothing in such a session runs on your computer,** and the agent can't see your local files. So `!` commands, `@` and your own commands
 are refused there, and OpenCode says so. To name a file on the machine, write its path without the `@`.
 
-**Your sandbox may be asleep.** Your next prompt wakes it up. The line above the prompt names the programs that ended.
+**Your sandbox may be asleep.** Your next prompt wakes it up. The line above the prompt names the programs that ended. The answer to
+that prompt names them too, and they stay in the conversation.
 
 **Commands in the background,** such as a long build or a development server, are named above the prompt. Once one ends, what the
 agent does next appears by itself. Esc only stops an agent at work, and also ends what runs in the background. `/swarm-stop` works in

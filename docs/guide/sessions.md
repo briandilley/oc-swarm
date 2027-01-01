@@ -27,8 +27,9 @@ and change the files of your other sessions there, and use everything you signed
 that you don't trust, choose **A new sandbox** when you start the session. Nobody else can use
 your sandboxes.
 
-**An unused sandbox goes to sleep** after a while, and your next prompt wakes it up. Files stay, but programs in it end. If you
-need one for longer, choose **Keep running** on the page of the sandbox.
+**An unused sandbox goes to sleep** after a while, and your next prompt wakes it up. Files stay, but programs in it end. The
+conversation then says that the sandbox was asleep, and names the programs that ended. If you need one for longer, choose
+**Keep running** on the page of the sandbox.
 
 **Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
 work in it and what they haven't committed or pushed. It doesn't list files that Git ignores,

@@ -29,6 +29,7 @@ import {
   NO_PICTURES,
   type Question,
   REFUSING,
+  wakingOf,
   wanted,
 } from "./conversation.ts"
 import { Link, Pace } from "./link.ts"
@@ -1143,10 +1144,14 @@ class Native {
     })
   }
 
-  /** Says why the agent takes a while, and what it doesn't find any more. Waits for that only for a moment. */
-  private async tellWaking(remote: string, emit: Emit) {
+  /**
+   * Says why the agent takes a while, and what it doesn't find any more. Waits for that only for a moment. This is for
+   * older servers. Others say it in the conversation, because this comes too late once the sandbox runs again.
+   */
+  private async tellWaking({ remote, seen }: Bound, emit: Emit) {
     const now = await Promise.race([look(remote).catch(() => undefined), sleep(SOON, undefined, { ref: false })])
     if (!now?.sandboxState) return
+    if ((await this.after(remote, seen).catch(() => [])).some(({ type }) => type === "woke")) return
     const goesOn = now.waits || now.problem ? "" : " It wakes up now, and your prompt starts by itself."
     say(emit, `Your sandbox was asleep.${goesOn}${now.endedPrograms ? ` ${visible(now.endedPrograms)}` : ""}`)
   }
@@ -1272,7 +1277,7 @@ class Native {
     await this.bind(local, bound)
     this.working.add(local)
     if (!from) await this.remember(local, { id: promptId, text: last.text })
-    if (!from && isNew) await this.tellWaking(bound.remote, emit)
+    if (!from && isNew) await this.tellWaking(bound, emit)
     const isIt = (entry: Prompted) => isEntryOf({ id: promptId, text: last.text }, entry)
     if (!(await this.stream(local, bound, isIt, signal, emit))) say(emit, "The agent stopped without an answer.")
   }
@@ -1505,6 +1510,10 @@ class Native {
         if (item.kind === "without-asking") {
           // The agent did nothing yet, so this is no answer. The terminal has a key, and says above the prompt which.
           if (!written.has(item.id)) say(out, changeOf(item, forPhones && page), item.id)
+          written.set(item.id, Infinity)
+        } else if (item.kind === "woke") {
+          // No answer either. The agent may take a while until there is one.
+          if (!written.has(item.id)) say(out, wakingOf(item), item.id)
           written.set(item.id, Infinity)
         } else if (item.kind !== "question") partOf(item, written, open, emit, page)
         else if (item.settled) forms.get(item.id)?.abort(SETTLED)

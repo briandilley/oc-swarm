@@ -3122,6 +3122,17 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(riley.getByRole("note")).toHaveText(`Your sandbox is asleep. Its files are safe. Your next prompt wakes it up. ${ended}`)
   await expect(riley.getByText("Asleep", { exact: true })).toBeVisible()
   await riley.screenshot({ path: "test-results/session-asleep.png" })
+  // The conversation still says it once the sandbox runs.
+  await riley.getByRole("textbox", { name: "Prompt" }).fill("Good morning.")
+  await press(riley, "Send")
+  const talk = riley.getByRole("log", { name: "Conversation" })
+  await expect(talk.getByRole("article", { name: "Reply" }).last()).toHaveText("Good morning.", { timeout: 60_000 })
+  await expect(riley.getByRole("note")).toHaveCount(0, { timeout: 20_000 })
+  const woke = `Your sandbox was asleep. It wakes up first, and then the agent starts by itself. ${ended}`
+  await expect(talk.getByText(woke, { exact: true })).toHaveCount(1)
+  await riley.screenshot({ path: "test-results/session-woke-up.png" })
+  passHour()
+  await expect(riley.getByText("Asleep", { exact: true })).toBeVisible({ timeout: 30_000 })
   // Looking at its files wakes it up, and so does opening a terminal.
   await riley.getByRole("link", { name: "Files", exact: true }).click()
   await expect(riley.getByRole("table", { name: "Files" }).getByRole("link")).toHaveText(["notes.txt"], { timeout: 45_000 })
@@ -3148,8 +3159,9 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(dialog(riley)).toContainText("such as sign-ins, installed tools, system packages and settings")
   const lost = dialog(riley).getByRole("row")
   await expect(lost).toHaveCount(3, { timeout: 30_000 })
-  await expect(lost.nth(1)).toContainText("1 file not committed, 1 commit not pushed")
-  await expect(lost.nth(2)).toContainText("1 file not committed")
+  // The one that woke the sandbox up was used last.
+  await expect(lost.nth(1)).toContainText("Shopping list1 file not committed")
+  await expect(lost.nth(2)).toContainText("1 file not committed, 1 commit not pushed")
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/reset.png" })
   await riley.setViewportSize({ width: 375, height: 700 })
@@ -3164,7 +3176,7 @@ test("Riley sets up a machine, works there and resets it", async () => {
   expect(await now.getAttribute("href")).not.toBe(old)
   await riley.goto(notes)
   await expect(riley.getByText("Its sandbox was reset or deleted")).toBeVisible()
-  await expect(riley.getByRole("article", { name: "Reply" })).toHaveText("I wrote that down.")
+  await expect(riley.getByRole("article", { name: "Reply" })).toHaveText(["I wrote that down.", "Good morning."])
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/session-after-reset.png" })
 

@@ -294,8 +294,8 @@ const ENDED: Partial<Record<NonNullable<Plan["endedBecause"]>, { text: string; s
 /** The keys of what may pass by itself. */
 const PASSING = new Set(["waits", "offline", "problem", "asks"])
 
-/** What its owner chose or what it asked, and what its subagents ran, say nothing about whether an agent finished. */
-const NO_WORK = new Set<Item["kind"]>(["model", "question", "without-asking", "unasked"])
+/** What its owner chose or what it asked, that its sandbox slept, and what its subagents ran, say nothing about whether an agent finished. */
+const NO_WORK = new Set<Item["kind"]>(["model", "question", "without-asking", "woke", "unasked"])
 
 /** What a task does. An idle one needs the conversation of its session. */
 export function stateNow({ session, state, problem }: PlanTask, conversation?: Conversation): Now {
