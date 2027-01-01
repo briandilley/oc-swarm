@@ -77,15 +77,20 @@ fn start(program: &Path) -> Result<Child, Failure> {
 }
 
 #[cfg(test)]
+#[expect(dead_code, reason = "these tests copy nothing")]
+#[path = "../../server/tests/support/executable.rs"]
+mod executable;
+
+#[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+    use std::{fs, time::Duration};
 
     use rustix::process::{Pid, test_kill_process};
     use swarm_protocol::v1::SandboxReport;
     use tempfile::TempDir;
     use tokio::time::{sleep, timeout};
 
-    use super::*;
+    use super::{executable::write_program, *};
 
     /// Stands in for `caffeinate`, and writes down how it was started.
     struct Program {
@@ -102,8 +107,7 @@ mod tests {
                 "#!/bin/sh\necho \"$$ $*\" >> '{}'\nexec sleep 600\n",
                 starts.display()
             );
-            fs::write(&path, script).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            write_program(&path, script);
             Self { folder, path }
         }
 

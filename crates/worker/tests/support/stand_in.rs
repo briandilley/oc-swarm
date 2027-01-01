@@ -3,12 +3,8 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::{self, Permissions},
-    io::ErrorKind,
-    os::{
-        fd::OwnedFd,
-        unix::fs::{PermissionsExt, symlink},
-    },
+    fs,
+    os::{fd::OwnedFd, unix::fs::symlink},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard},
@@ -24,7 +20,7 @@ use tokio::{
     time::sleep,
 };
 
-use super::helpers;
+use super::{executable::write_program, helpers};
 
 /// Riley's ID.
 pub const OWNER: &str = "5b1c2d3e-4f50-4a6b-8c7d-9e8f70615243";
@@ -224,8 +220,7 @@ fn run(
         // The last one may still run.
         let _ = fs::remove_file(programs.join(name));
         let instead = instead.filter(|_| *name == "helper").map(str::as_bytes);
-        fs::write(programs.join(name), instead.unwrap_or(file)).unwrap();
-        fs::set_permissions(programs.join(name), Permissions::from_mode(0o755)).unwrap();
+        write_program(&programs.join(name), instead.unwrap_or(file));
     }
     let _ = symlink("../helper", programs.join("bin/gh"));
     let worker = worker.into_std().unwrap();
@@ -242,14 +237,5 @@ fn run(
         .current_dir(own.join("workspace"))
         .stdin(connection())
         .stdout(connection());
-    loop {
-        match command.spawn() {
-            // Another test started a program just while this one was being written, so that has it
-            // open for a moment.
-            Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            child => return child.unwrap(),
-        }
-    }
+    command.spawn().unwrap()
 }

@@ -1,6 +1,8 @@
 //! What the tests of backends and of the helper have in common.
 #![allow(dead_code, reason = "each test program uses only a part")]
 
+#[path = "../../../server/tests/support/executable.rs"]
+pub mod executable;
 pub mod left;
 pub mod odd_docker;
 pub mod stand_in;

@@ -27,15 +27,17 @@ use rustix::{
     process::{Pid, Signal, kill_process, setpriority_process},
     thread::{sched_getaffinity, sched_setaffinity},
 };
-use support::layers;
+use support::{
+    executable::{copy_programs, write_program},
+    layers,
+};
 use swarm_worker::qemu::{Connects, ForTests, Setup};
 use tempfile::TempDir;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_swarm-worker");
 const DOCKER: &str = "/var/run/docker.sock";
 
-/// Linux starts no program that is still open for writing. While one test writes its own, another
-/// one that starts a process would keep it open there for a moment.
+/// What one test leaves open at [`FORGOTTEN`], programs of the other one would get too.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// Things on this computer that the worker's user can reach.
@@ -72,7 +74,7 @@ impl Host {
         let programs = at("qemu/bin");
         fs::create_dir_all(&programs).unwrap();
         let attacker = std::env::current_exe().unwrap();
-        fs::copy(attacker, programs.join("attacker")).unwrap();
+        copy_programs(&[attacker], &programs.join("attacker"));
         Self {
             _sockets: sockets,
             tcp: TcpListener::bind("127.0.0.1:0").unwrap(),
@@ -95,8 +97,7 @@ impl Host {
             self.udp.local_addr().unwrap(),
             self.process.id(),
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, Permissions::from_mode(0o755)).unwrap();
+        write_program(&path, script);
         path
     }
 
