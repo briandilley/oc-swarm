@@ -1,7 +1,7 @@
 // The sessions of a person's bots in OpenCode, with a stand-in for Slack.
 
 import assert from "node:assert/strict"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { after, before, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -10,6 +10,7 @@ import { addBot } from "../../web/tests/a-bot.ts"
 import { Slack } from "../../web/tests/slack.ts"
 import { Swarm } from "../../web/tests/swarm.ts"
 import { progress, start } from "../src/server.ts"
+import { Cable } from "./cable.ts"
 import { LocalAi } from "./local-ai.ts"
 import { Computer } from "./terminal.ts"
 
@@ -94,8 +95,7 @@ test("Alex reads and writes in a thread of their bot from OpenCode, and knows be
   await terminal.command("/swarm")
   await terminal.shows("Sessions of your bots")
   assert.ok(!terminal.line().includes("Fern"))
-  await terminal.type("Approve this")
-  await terminal.enter()
+  await terminal.pick("Approve this", "Search machines and sessions")
   await terminal.shows("such as using the sessions of your bots")
   await terminal.enter()
   const [, code] = await terminal.shows(/Your code is ([A-Z]{4}-[A-Z]{4})/)
@@ -104,8 +104,7 @@ test("Alex reads and writes in a thread of their bot from OpenCode, and knows be
   await terminal.shows("Search machines and sessions")
   await terminal.shows(/Fern: Checking the kernel/)
   await terminal.capture("bots-list")
-  await terminal.type("Fern")
-  await terminal.enter()
+  await terminal.pick("Fern", "Search machines and sessions")
   await terminal.shows("Hello there")
   await terminal.shows(READS)
   await terminal.capture("bots-session")
@@ -150,8 +149,7 @@ test("Alex answers and stops an agent of their bot in OpenCode, and the thread s
   await alex("PATCH", `/bots/${bot}`, { commands: "always" })
   const terminal = await laptop.opencode()
   await terminal.command("/swarm")
-  await terminal.type("Fern")
-  await terminal.enter()
+  await terminal.pick("Fern", "Search machines and sessions")
   await terminal.shows(READS)
   const [{ id }] = (await alex("GET", "/bots/sessions")).sessions
   const at = swarm.database(`SELECT thread FROM bot_threads WHERE session_id = '${id}'`)
@@ -189,6 +187,32 @@ test("Alex answers and stops an agent of their bot in OpenCode, and the thread s
   await sleep(2_000)
   assert.ok(!slack.in(at).some((text) => text.includes("Never of all")))
   await terminal.close()
+})
+
+test("an Enter that was for the prompt opens nothing from a list that just came", async () => {
+  const cable = await Cable.to(swarm.url)
+  const account = await readFile(laptop.account, "utf8")
+  await writeFile(laptop.account, JSON.stringify({ ...JSON.parse(account), server: cable.url }))
+  const letGo = cable.holdAll("GET /api/device/bots/sessions ")
+  const terminal = await laptop.opencode()
+  try {
+    await terminal.command("/swarm")
+    await terminal.shows("Asking the swarm's server")
+    // Alex types what they look for, and only then the list comes.
+    await terminal.type("Fern")
+    letGo()
+    await terminal.shows("Search machines and sessions")
+    await terminal.enter()
+    await sleep(1_000)
+    await terminal.shows("Search machines and sessions")
+    assert.ok(!terminal.line().includes("Set up Linux containers first"))
+    await terminal.pick("Fern", "Search machines and sessions")
+    await terminal.shows(READS)
+  } finally {
+    await terminal.close()
+    await writeFile(laptop.account, account)
+    await cable.stop()
+  }
 })
 
 test("Alex hears that an agent of their bot has worked for hours, and gets to its session from there", async () => {

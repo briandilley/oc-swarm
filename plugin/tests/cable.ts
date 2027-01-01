@@ -10,7 +10,7 @@ export class Cable {
   /** Whether it passes things on to the server, and back. */
   private works = { there: true, back: true }
   private port = 0
-  private held: { start: string; came: (letGo: () => void) => void } | undefined
+  private held: { start: string; all?: boolean; came: (letGo: () => void) => void } | undefined
 
   private constructor(to: URL) {
     this.to = to
@@ -34,7 +34,7 @@ export class Cable {
       if (line.dead || !this.works.there) return
       const { held } = this
       if (held && !waits && data.toString("latin1").startsWith(held.start)) {
-        this.held = undefined
+        if (!held.all) this.held = undefined
         waits = []
         held.came(() => {
           for (const one of waits ?? []) line.server.write(one)
@@ -61,6 +61,16 @@ export class Cable {
 
   /** Keeps back the next request that starts like this. Returns how to let it go on, once it is there. */
   hold = (start: string) => new Promise<() => void>((came) => void (this.held = { start, came }))
+
+  /** The same for all of them, until it's told to let them go. */
+  holdAll(start: string) {
+    const waiting: (() => void)[] = []
+    this.held = { start, all: true, came: (letGo) => waiting.push(letGo) }
+    return () => {
+      this.held = undefined
+      for (const letGo of waiting) letGo()
+    }
+  }
 
   /** Nothing arrives any more, and no connection ends. */
   silence = () => void (this.works = { there: false, back: false })

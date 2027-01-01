@@ -6,14 +6,12 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
+import { TOO_SOON } from "./early.ts"
 import { type Link, Pace } from "./link.ts"
 import { Problem } from "./server.ts"
 import type { Tone } from "./state.ts"
 import type { Swarm } from "./swarm.ts"
 
-/** How long no key was pressed before one can decide something, in milliseconds. Someone who still
- * types hasn't read it, so their keys were for something else. */
-const TOO_SOON = 500
 /** How long to wait at most while the server doesn't answer, in milliseconds. */
 const LONGEST_WAIT = 20_000
 

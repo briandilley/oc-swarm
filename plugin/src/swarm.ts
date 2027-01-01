@@ -23,6 +23,7 @@ import type { askHow, askToRead } from "./how.tsx"
 import type { Answer, Question } from "./conversation.ts"
 import { detailsOf } from "./details.ts"
 import { type Dropped, keepWhole, onDrop } from "./drop.ts"
+import { onceSeen } from "./early.ts"
 import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
 import { agentOf, type Asks, folderOf, prepareFolder, PROVIDER, type Start, State, stillAsks, UNANSWERED } from "./native-session.ts"
@@ -369,7 +370,7 @@ export class Swarm {
       }
     }
     const approve = { title: "Approve this device again", value: "approve" as const, description: "to use them here", category: OF_BOTS }
-    const choice = dialog.select<{ session: Session } | Place | "approve">({
+    const choose = () => dialog.select<{ session: Session } | Place | "approve">({
       title: "Remote agents",
       placeholder: "Search machines and sessions",
       options: [
@@ -389,8 +390,11 @@ export class Swarm {
         ...(ofBots.hasBots && !ofBots.mayUse ? [approve] : []),
       ],
     })
-    dialog.set({ size: "large" })
-    const chosen = await choice
+    const chosen = await onceSeen(this.context, () => {
+      const choice = choose()
+      dialog.set({ size: "large" })
+      return choice
+    })
     if (!chosen) return
     if (chosen === "approve") return this.approveForBots()
     if ("session" in chosen) return this.openNative(chosen.session)
