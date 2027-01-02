@@ -1147,6 +1147,10 @@ OpenCode installs the plugin with npm's code, which leaves nothing of Git but wr
 offers the server's version if its commit is on `main` or `develop`. Otherwise a server could name a commit that a stranger brought
 to the same address with a pull request.
 
+After `opencode reload`, OpenCode keeps the old plugin for each answer that is at work, next to the new one. The old one can't ask anything any
+more, because OpenCode closes its forms. So it lets go of remote sessions once the new one is there (`untilNext` in `plugin/src/native.ts`),
+and that goes on with them and asks again.
+
 The server also lets in older workers, from `OLDEST_WORKER` in `crates/protocol/src/lib.rs`, so
 that hosts can be updated after it. The host's page says which ones still wait for that. A worker
 that is newer than the server is refused, so the server always goes first. While a worker is

@@ -8,6 +8,7 @@
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import type { Plugin } from "@opencode/plugin"
 import { createHash, randomUUID } from "node:crypto"
+import { once } from "node:events"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { forPhones, load } from "./account.ts"
@@ -193,14 +194,49 @@ export type Bound = {
   part?: { id: string; length: number }
 }
 
+/** Where plugins whose folder OpenCode closed wait for the next one. All versions of this plugin in OpenCode's service share
+ * it, because the next one may be another version. */
+const CLOSED_FOLDERS = Symbol.for("oc-swarm/closed-folders")
+/** Those whose folder OpenCode closed. It closed all their forms too, and does that at once with each new one. */
+const closed = new WeakSet<Context>()
+
+/**
+ * With `opencode reload`, OpenCode closes each folder and loads it again. It keeps this plugin for an answer at work then,
+ * maybe for hours, next to the new one. But this one can't ask anything any more, so it is `over` once the new one calls
+ * its `takeOver`, and that goes on with the answer. If OpenCode ends, there is no new one, and it goes on after its start.
+ */
+function untilNext(context: Context, left: AbortSignal) {
+  const { directory } = context.location
+  type Folders = Map<string, Set<() => void>>
+  const all = globalThis as { [CLOSED_FOLDERS]?: Folders }
+  const folders: Folders = (all[CLOSED_FOLDERS] ??= new Map())
+  const next = new AbortController()
+  const over = AbortSignal.any([left, next.signal])
+  const letGo = () => next.abort()
+  const listen = async () => {
+    const events = context.event.subscribe({ types: ["location.shutdown"], signal: over } as never) as AsyncIterable<any>
+    for await (const { location } of events) {
+      if (location?.directory !== directory) continue
+      closed.add(context)
+      folders.set(directory, (folders.get(directory) ?? new Set()).add(letGo))
+      over.addEventListener("abort", () => folders.get(directory)?.delete(letGo))
+      return
+    }
+  }
+  void listen().catch((error) => over.aborted || console.error("swarm: reload", error))
+  return { over, takeOver: () => folders.get(directory)?.forEach((letGo) => letGo()) }
+}
+
 /** Has remote sessions stay remote, and returns what the terminal's part of the plugin asks for. */
 export async function register(context: Context, left: AbortSignal) {
   const place = await machineAt(context.location.directory)
   try {
     const works = typeof context.aisdk?.hook === "function"
-    const native = works && place !== undefined ? new Native(context, left, place) : undefined
+    const { over, takeOver } = untilNext(context, left)
+    const native = works && place !== undefined ? new Native(context, over, place) : undefined
     // Without the hook, no session can go on, and those that were opened before stay closed.
     await (native ? native.register() : keepOut(context, left))
+    takeOver()
     return {
       problem: works ? "" : NOT_HERE,
       offer: async (model: string) => native?.offer(model),
@@ -2149,7 +2185,12 @@ async function filledIn(
     const about = over.reason === SETTLED ? {} : { message: UNANSWERED }
     if (over.aborted) return void (await form.cancel({ ...(at as object), ...about } as never))
     const { state } = await form.get(at)
-    if (state.status !== "pending") return state.status === "answered" ? (state.answer as Record<string, unknown>) : {}
+    if (state.status === "answered") return state.answer as Record<string, unknown>
     await sleep(300)
+    if (state.status === "pending") continue
+    // OpenCode says right after it closed all forms that it did, and then nobody refused anything.
+    if (!closed.has(context)) return over.aborted ? undefined : {}
+    if (!over.aborted) await once(over, "abort")
+    return
   }
 }

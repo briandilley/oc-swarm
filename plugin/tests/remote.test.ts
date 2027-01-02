@@ -1433,6 +1433,59 @@ test("remote agents still answer after OpenCode loaded its plugins again, and an
   }
 })
 
+test("a remote agent goes on through `opencode reload`, which the guide suggests, and everything is there once", async () => {
+  await mkdir(join(laptop.home, "elsewhere"), { recursive: true })
+  // It reaches OpenCode's service from any folder.
+  const reload = async () => assert.equal(await laptop.shellIn("elsewhere", "opencode reload"), "Configuration reloaded\n")
+  const session = await onMachine()
+  const allow = async () => {
+    const { id } = await session.form()
+    await api("POST", `${session.at}/form/${id}/reply`, { answer: { answer: "once" } })
+  }
+  const terminal = await laptop.opencode("project", "--session", session.id)
+
+  // While the agent writes.
+  await session.send("Once upon ... a time")
+  const finish = await half()
+  await until("the first half", async () => (await session.story()).at(-1) === "Agent: Once upon")
+  await reload()
+  finish()
+  await session.ends(/a time$/)
+  const remote = await session.remote()
+
+  // While a command of it runs. What it asks after that is still up to Alex.
+  await session.send("$ sleep 8 && echo slept\n$ echo later\nAwake")
+  await allow()
+  await becomes(remote, "working")
+  await reload()
+  assert.equal(await state(remote), "working")
+  assert.match((await session.form()).fields[0].description, /echo later$/)
+  await allow()
+  await session.ends(/later\n\] \| Awake$/)
+
+  // While it asks.
+  await session.send("$ echo answered\nThanks")
+  const before = await session.form()
+  await reload()
+  await until("the question again", async () => {
+    const [now, ...more] = (await api("GET", `${session.at}/form`)).body.data
+    assert.deepEqual(more, [])
+    return now && now.id !== before.id
+  })
+  await terminal.shows("Allow once")
+  await allow()
+
+  const story = (await session.ends(/answered\n\] \| Thanks$/)).join("\n")
+  const times = (part: string) => story.split(part).length - 1
+  for (const prompt of ["Once upon ... a time", "$ sleep 8 && echo slept\n$ echo later\nAwake", "$ echo answered\nThanks"])
+    assert.equal(times(`Alex: ${prompt}`), 1, story)
+  for (const part of ["Once upon", " a time"]) assert.equal(times(part), 2, `${part} in:\n${story}`)
+  for (const result of ["slept\n]", "later\n]", "| Awake", "answered\n]", "| Thanks"]) assert.equal(times(result), 1, `${result} in:\n${story}`)
+  assert.equal(promptsIn(remote), 3)
+  await terminal.shows("Thanks")
+  await terminal.close()
+})
+
 test("a question that this version doesn't know leads to the web page", async () => {
   const file = join(laptop.home, "plugin/src/conversation.ts")
   const right = await readFile(file, "utf8")
