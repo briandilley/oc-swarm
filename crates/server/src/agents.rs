@@ -13,7 +13,12 @@ use anyhow::{Context, anyhow, bail};
 use axum::body::Bytes;
 use futures_util::future::join_all;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::{Request, Response, StatusCode, body::Incoming, client::conn::http1, header};
+use hyper::{
+    Request, Response, StatusCode,
+    body::{Body, Incoming},
+    client::conn::http1,
+    header,
+};
 use hyper_util::rt::TokioIo;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -21,6 +26,7 @@ use sqlx::{PgConnection, PgPool};
 use swarm_protocol::v1::{self, end_terminals::Which, sandbox::Wanted};
 use tokio::{
     sync::{Notify, mpsc, oneshot, watch},
+    task::coop,
     time::{Instant, interval, sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
@@ -1915,29 +1921,38 @@ async fn read(answer: Response<Incoming>, most: usize) -> anyhow::Result<Bytes> 
 }
 
 /// Reads an answer line by line. Loses nothing if interrupted.
-struct Lines {
-    from: Incoming,
+struct Lines<B = Incoming> {
+    from: B,
     buffer: Vec<u8>,
+    /// How much of it was given out already.
+    taken: usize,
 }
 
-impl Lines {
-    fn new(answer: Response<Incoming>) -> Self {
+impl<B: Body<Data = Bytes, Error: Into<anyhow::Error>> + Unpin> Lines<B> {
+    fn new(answer: Response<B>) -> Self {
         Self {
             from: answer.into_body(),
             buffer: Vec::new(),
+            taken: 0,
         }
     }
 
     async fn next(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
-        let mut searched = 0;
+        // Many can be here already. So that other tasks get their turn.
+        coop::consume_budget().await;
+        let mut searched = self.taken;
         loop {
             let found = self.buffer[searched..]
                 .iter()
                 .position(|byte| *byte == b'\n');
             if let Some(end) = found {
-                let rest = self.buffer.split_off(searched + end + 1);
-                return Ok(Some(std::mem::replace(&mut self.buffer, rest)));
+                let end = searched + end + 1;
+                let line = self.buffer[self.taken..end].to_vec();
+                self.taken = end;
+                return Ok(Some(line));
             }
+            self.buffer.drain(..self.taken);
+            self.taken = 0;
             searched = self.buffer.len();
             if searched > LONGEST_LINE {
                 bail!("it sent a line that is too long");
@@ -1945,7 +1960,7 @@ impl Lines {
             let Some(frame) = self.from.frame().await else {
                 return Ok(None);
             };
-            if let Some(data) = frame?.data_ref() {
+            if let Some(data) = frame.map_err(Into::into)?.data_ref() {
                 self.buffer.extend_from_slice(data);
             }
         }
@@ -2103,4 +2118,44 @@ pub async fn wanted_on(pool: &PgPool, host: Uuid) -> anyhow::Result<Vec<v1::Sand
     };
     let mut describe = describe;
     Ok(rows.into_iter().map(&mut describe).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::stream;
+    use http_body_util::StreamBody;
+    use hyper::body::Frame;
+
+    use super::*;
+
+    fn lines(parts: Vec<Bytes>) -> Lines<impl Body<Data = Bytes, Error = Infallible> + Unpin> {
+        let parts = parts.into_iter().map(|part| Ok(Frame::data(part)));
+        Lines::new(Response::new(StreamBody::new(stream::iter(parts))))
+    }
+
+    #[tokio::test]
+    async fn lines_stay_whole_however_they_arrive() {
+        let text = b"one\n\ntwo and three\nfour\nnot the end";
+        for size in 1..=text.len() {
+            let parts = text.chunks(size).map(Bytes::from_static).collect();
+            let mut lines = lines(parts);
+            let mut all = Vec::new();
+            while let Some(line) = lines.next().await.unwrap() {
+                all.push(String::from_utf8(line).unwrap());
+            }
+            assert_eq!(all, ["one\n", "\n", "two and three\n", "four\n"], "{size}");
+        }
+        let long = Bytes::from(vec![b'a'; LONGEST_LINE + 1]);
+        assert!(lines(vec![long]).next().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn other_tasks_get_their_turn_between_many_lines() {
+        let mut lines = lines(vec![Bytes::from("{}\n".repeat(1_000))]);
+        let other = tokio::spawn(async {});
+        for _ in 0..1_000 {
+            assert_eq!(lines.next().await.unwrap().unwrap(), b"{}\n");
+        }
+        assert!(other.is_finished());
+    }
 }

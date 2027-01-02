@@ -61,8 +61,7 @@ impl AsyncRead for Stream {
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        // As Tokio's own streams do. Otherwise whoever reads from a fast program would never pause, and no
-        // time limit around it would end that.
+        // As Tokio's own streams do, so that other tasks get their turn.
         let pause = ready!(coop::poll_proceed(cx));
         let read = Pin::new(&mut self.inner).poll_read(cx, buffer);
         if read.is_ready() {
@@ -839,9 +838,9 @@ mod tests {
         }
     }
 
-    /// Or a program that sends without an end would keep its reader busy for good, whatever the time limit.
+    /// As with Tokio's own streams.
     #[tokio::test(start_paused = true)]
-    async fn a_reader_pauses_even_if_there_is_always_more() {
+    async fn other_tasks_get_their_turn_while_one_reads() {
         let (near, far) = duplex(1024);
         let (opener, work) = connect(near, End::Near(1, 0), refuse);
         tokio::spawn(work);
