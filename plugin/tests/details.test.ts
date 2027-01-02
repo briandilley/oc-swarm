@@ -59,7 +59,11 @@ test("the details say which versions of the swarm work together, and how to get 
   assert.doesNotMatch(same, /run this/)
   const update = "/home/riley/oc-swarm/update 0.2.0 && opencode service restart"
   const other = detailsOf(SESSION, "https://swarm.test", { server: "0.2.0", here: "0.1.0", update })
-  assert.ok(other.endsWith(`run this and then open OpenCode again:\n${update}`), other)
+  // Above the links, because a small terminal cuts off the end.
+  const beforeLinks = (text: string) => text.slice(0, text.indexOf("\n\nThis session on the web"))
+  assert.ok(beforeLinks(other).endsWith(`run this and then open OpenCode again:\n${update}`), other)
+  const missed = detailsOf(SESSION, "https://swarm.test", { server: "0.2.0", here: "0.1.0", isMissed: true })
+  assert.match(beforeLinks(missed), /OpenCode missed .+\. Run this and then open OpenCode again\. If a local agent is asking .+ Everything else goes on:\nopencode reload$/)
   // An older server doesn't say it.
   const missing = detailsOf(SESSION, "https://swarm.test", { server: "0.2.0", here: "0.1.0", isMissing: true })
   assert.match(missing, /0\.2\.0 on the server, 0\.1\.0 in this plugin\. npm doesn't have the server's version\n/)

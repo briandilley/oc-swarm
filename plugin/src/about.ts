@@ -43,6 +43,8 @@ export type Versions = {
   update?: string
   /** The plugin is from npm, which doesn't have the server's version. */
   isMissing?: true
+  /** The person did that already, but OpenCode missed it. */
+  isMissed?: true
 }
 
 /** Runs a program, and says nothing if that doesn't work. */
@@ -65,12 +67,14 @@ type Around = {
   open?: string
   /** Asks OpenCode by which name it knows this plugin, such as `oc-swarm@latest`. */
   target?: () => Promise<string | undefined>
+  /** Whether OpenCode's settings have a plugin that OpenCode doesn't know of. */
+  misses?: (plugin: string) => Promise<boolean>
 }
 
 export async function versionsWith(server: string | undefined, around: Around = {}): Promise<Versions> {
-  const { folder = top, open = process.cwd(), target } = around
+  const { folder = top } = around
   const found = await installed(folder)
-  if (found) return "commit" in found ? versionsOf(found, server, open) : published(found, server, open, target)
+  if (found) return "commit" in found ? versionsOf(found, server, around) : published(found, server, around)
   const said = await run("/bin/sh", [`${folder}/version`])
   const here = said === "unknown" ? undefined : said
   if (!server || !here || !CAN_BE_FETCHED.test(server)) return { server, here }
@@ -106,7 +110,8 @@ async function installed(folder: string): Promise<FromGit | FromNpm | undefined>
 /** What npm says about all versions of a package. */
 type Published = { "dist-tags"?: Record<string, string>; versions?: Record<string, { gitHead?: string }> }
 
-async function published({ version, registry }: FromNpm, server: string | undefined, open: string, target?: Around["target"]): Promise<Versions> {
+async function published({ version, registry }: FromNpm, server: string | undefined, around: Around): Promise<Versions> {
+  const { open = process.cwd(), target } = around
   const same = { server, here: version }
   if (!server || server === version || !CAN_BE_FETCHED.test(server)) return same
   const all = await fetch(`${registry}/${NAME}`, { signal: AbortSignal.timeout(PATIENCE_FOR_COMMITS) })
@@ -124,10 +129,16 @@ async function published({ version, registry }: FromNpm, server: string | undefi
   if (from && follows && all["dist-tags"]?.[follows] === server)
     return { ...same, update: `cd ${quoted(open)} && opencode plugin update ${quoted(from)}` }
   // This takes the place of the plugin's line in the settings.
-  return { ...same, update: `opencode plugin add ${NAME}@${server}` }
+  return { ...same, ...(await unlessMissed(around, `${NAME}@${server}`, `opencode plugin add ${NAME}@${server}`)) }
 }
 
-async function versionsOf({ from, commit }: FromGit, server: string | undefined, open: string): Promise<Versions> {
+/** OpenCode learns from a change of its settings that there is another plugin, and can miss that. The same command does
+ * nothing then, because the settings have the plugin already. */
+const unlessMissed = async ({ misses }: Around, plugin: string, update: string): Promise<Versions> =>
+  (await misses?.(plugin).catch(() => false)) ? { isMissed: true } : { update }
+
+async function versionsOf({ from, commit }: FromGit, server: string | undefined, around: Around): Promise<Versions> {
+  const { open = process.cwd() } = around
   const [address = "", more = ""] = from.split("#")
   const canBeFetched = server !== undefined && CAN_BE_FETCHED.test(server)
   const hash = canBeFetched ? /[0-9a-f]+$/.exec(server.split("+")[1] ?? "")?.[0] : undefined
@@ -157,7 +168,8 @@ async function versionsOf({ from, commit }: FromGit, server: string | undefined,
       return { server, here, update: `cd ${quoted(open)} && opencode plugin update ${quoted(from)}` }
     const wanted = `${address}#${hash ? target : `v${server}`}::path:plugin`
     // In this order, so that the old one stays if the new one can't be fetched.
-    return { server, here, update: `opencode plugin add ${quoted(wanted)} && opencode plugin remove ${quoted(from)}` }
+    const update = `opencode plugin add ${quoted(wanted)} && opencode plugin remove ${quoted(from)}`
+    return { server, here, ...(await unlessMissed(around, wanted, update)) }
   } finally {
     await rm(folder, { recursive: true, force: true })
   }

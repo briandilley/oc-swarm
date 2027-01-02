@@ -114,6 +114,7 @@ opencode plugin update
 ```
 
 If the server has another version, `/swarm-details` shows the command for exactly that one, if npm has it.
+If the old version is still there after that, see [If OpenCode doesn't notice a change](opencode.md#if-opencode-doesnt-notice-a-change).
 [Keep it up to date](opencode.md#keep-it-up-to-date) has the rest, such as being asked first, betas, Git, and copies of this repository.
 
 ## OpenCode for agents

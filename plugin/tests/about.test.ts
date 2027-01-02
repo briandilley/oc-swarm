@@ -167,7 +167,7 @@ test("a plugin from npm knows its version too, and how to get the server's", asy
     const packages = { "": { dependencies: { "oc-swarm": version } }, "node_modules/oc-swarm": { version, resolved: `${registry}/oc-swarm/-/oc-swarm-${version}.tgz` } }
     writeFileSync(join(cache, "package-lock.json"), JSON.stringify({ packages }))
     const around = { folder: join(cache, "node_modules"), open: "/home/riley/shop", target: async () => target }
-    return (server?: string) => versionsWith(server, around)
+    return (server?: string, misses?: (plugin: string) => Promise<boolean>) => versionsWith(server, { ...around, misses })
   }
   try {
     const first = install("0.1.0-beta.1", "oc-swarm@latest")
@@ -188,6 +188,13 @@ test("a plugin from npm knows its version too, and how to get the server's", asy
     assert.equal((await install("0.1.0", "oc-swarm@latest")("0.1.0-beta.1")).update, add("0.1.0-beta.1"))
     assert.equal((await install("0.1.0-beta.1", "oc-swarm@0.1.0-beta.1")("0.1.0")).update, add("0.1.0"))
     assert.equal((await install("0.1.0-beta.1")("0.1.0")).update, add("0.1.0"))
+    // The same command again wouldn't change the settings, so OpenCode wouldn't notice anything.
+    const names: string[] = []
+    const missed = (is: boolean) => async (plugin: string) => (names.push(plugin), is)
+    const beta = install("0.1.0", "oc-swarm@latest")
+    assert.deepEqual(await beta("0.1.0-beta.1", missed(true)), { server: "0.1.0-beta.1", here: "0.1.0", isMissed: true })
+    assert.equal((await beta("0.1.0-beta.1", missed(false))).update, add("0.1.0-beta.1"))
+    assert.deepEqual(names, ["oc-swarm@0.1.0-beta.1", "oc-swarm@0.1.0-beta.1"])
     // A stable version and the beta that it was, and servers with something that npm never got.
     const second = install("0.1.0-beta.2", "oc-swarm@latest")
     assert.deepEqual(await second("0.1.0"), { server: "0.1.0", here: "0.1.0-beta.2" })

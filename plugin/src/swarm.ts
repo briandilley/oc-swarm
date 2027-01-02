@@ -29,6 +29,7 @@ import { readKey, type Saved, savedAccounts } from "./keys.ts"
 import { Link, Pace } from "./link.ts"
 import { agentOf, type Asks, folderOf, prepareFolder, PROVIDER, type Start, State, stillAsks, UNANSWERED } from "./native-session.ts"
 import { aboutStart } from "./new-session.ts"
+import { misses } from "./missed.ts"
 import { checkPlace } from "./place.ts"
 import { choosePlan, waits } from "./planned.ts"
 import { Ports } from "./ports.ts"
@@ -599,7 +600,7 @@ export class Swarm {
 
   /** What the person gave to `opencode plugin add`, if OpenCode has this plugin from there. */
   private installedAs = async () => {
-    const { data } = await this.context.client.plugin.list()
+    const { data } = await this.context.client.plugin.list({ location: { directory: this.folder() } })
     const source = data.find((one) => one.id === ID && one.state.status !== "failed")?.source
     return source?.type === "package" ? source.target : undefined
   }
@@ -609,8 +610,9 @@ export class Swarm {
     this.signedInFirst(async () => {
       const id = this.native()?.remote
       if (!id) return this.context.ui.toast.show({ message: "This opens in a remote session, once its agent has a prompt." })
+      const around = { target: this.installedAs, misses: (plugin: string) => misses(this.context.client, this.folder(), plugin) }
       const [now, swarm] = await this.patiently(
-        Promise.all([this.ask((access) => session(access, id)), this.ask(swarmVersion).then((server) => versionsWith(server, { target: this.installedAs }))]),
+        Promise.all([this.ask((access) => session(access, id)), this.ask(swarmVersion).then((server) => versionsWith(server, around))]),
       )
       const { dialog } = this.context.ui
       const read = dialog.alert({ title: titleOf(now), message: detailsOf(now, this.server, swarm) })

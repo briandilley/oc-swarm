@@ -1147,7 +1147,11 @@ OpenCode installs the plugin with npm's code, which leaves nothing of Git but wr
 offers the server's version if its commit is on `main` or `develop`. Otherwise a server could name a commit that a stranger brought
 to the same address with a pull request.
 
-After `opencode reload`, OpenCode keeps the old plugin for each answer that is at work, next to the new one. The old one can't ask anything any
+OpenCode reads its settings again when its file watcher reports a change, and can miss one. It then goes on with the old plugin until
+`opencode reload`, or until its service starts again. So for a plugin from npm or Git, `plugin/src/missed.ts` compares the plugins that
+OpenCode knows with the ones in its settings files, and `/swarm-details` only suggests the reload if they differ.
+
+After a reload, OpenCode keeps the old plugin for each answer that is at work, next to the new one. The old one can't ask anything any
 more, because OpenCode closes its forms. So it lets go of remote sessions once the new one is there (`untilNext` in `plugin/src/native.ts`),
 and that goes on with them and asks again.
 

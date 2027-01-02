@@ -6,6 +6,10 @@ import { inLine } from "./text.ts"
 import { inWords, tokensOf } from "./used.ts"
 import { commandsOf } from "./without-asking.ts"
 
+const RELOAD =
+  "OpenCode missed that its settings have the server's version of this plugin. Run this and then open OpenCode again. If a local agent is asking " +
+  "you something, that question is cancelled. Everything else goes on"
+
 /** What OpenCode itself doesn't show of a remote session, and where the rest is. */
 export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}) {
   const why = now.endedBecause ?? now.problem ?? now.stoppedBecause ?? now.stoppedNote ?? now.sandboxNote
@@ -29,12 +33,14 @@ export function detailsOf(now: OpenSession, server: string, swarm: Versions = {}
   ]
   const { bot } = now
   const links = [
+    // First, because OpenCode's dialog doesn't scroll, and a small terminal cuts off the rest.
+    swarm.update && ["To give this plugin the version of the server, run this and then open OpenCode again", swarm.update],
+    swarm.isMissed && [RELOAD, "opencode reload"],
     [`This session on the web${bot ? "" : ", with what its agent was told about where it works"}`, `${server}/sessions/${now.id}`],
     bot && ["Its bot", `${server}${pathOfBot(bot)}`],
     !bot && now.sandboxId &&
       !now.endedBecause && ["Its sandbox, with files and terminals", `${server}/sandboxes/${now.sandboxId}`],
     !bot && now.machineId && ["Your sandboxes on this machine", `${server}/machines/${now.machineId}`],
-    swarm.update && ["To give this plugin the version of the server, run this and then open OpenCode again", swarm.update],
   ].filter(Boolean) as [string, string][]
   return [
     lines

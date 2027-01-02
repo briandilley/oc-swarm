@@ -27,7 +27,8 @@ opencode plugin add oc-swarm@latest
 
 If OpenCode is open, close it. Then:
 
-1. Run `opencode` as usual. Its first screen says **This computer isn't connected to a swarm** until you connect it.
+1. Run `opencode` as usual. Its first screen says **This computer isn't connected to a swarm** until you connect it. If it doesn't, and
+   there is no `/swarm` either, [OpenCode didn't notice the plugin](#if-opencode-doesnt-notice-a-change).
    Run `/swarm`, and enter the server's address. If you don't have one, ask whoever runs your swarm for it and for an account, or
    [set up your own](setup.md). If an address doesn't work, the dialog stays open and says why.
 2. If the server made its own certificate, OpenCode shows a **fingerprint**. Compare it with the one that `oc-swarm server` printed,
@@ -419,6 +420,8 @@ differ, it also has a command that gives your plugin the server's version, or sa
 `0.1.0-beta.5`, and for servers built from what isn't a version yet. [From Git](#install-it-from-git), you can get those too. If the command takes you to a version that isn't the newest, the
 plugin stays there. To get new ones again, [install it as before](#choose-which-versions-you-get).
 
+If the old version is still there after that, see [If OpenCode doesn't notice a change](#if-opencode-doesnt-notice-a-change).
+
 ### Be asked first
 
 Install the plugin without `@latest`:
@@ -474,6 +477,22 @@ opencode plugin remove 'git+https://github.com/briandilley/oc-swarm.git#main::pa
 For `/swarm-details`, the plugin fetches the list of commits from GitHub. Without GitHub, it may only say something like `commit af79cc89`.
 
 **With a copy of this repository,** run `./update` there, then `opencode service restart`.
+
+### If OpenCode doesn't notice a change
+
+After `opencode plugin add`, OpenCode can miss the change of its settings. That is rare. You then have the old version although you opened
+OpenCode again, or no `/swarm` if you just installed the plugin. For the server's version, `/swarm-details` says so.
+
+The same command again changes nothing. Only if it's still like that after you opened OpenCode again, run this in any folder. Then open it once more:
+
+```sh
+opencode reload
+```
+
+If a local agent is asking you something, that question is cancelled, and the agent goes on without your answer. Everything else goes on.
+
+If that doesn't help either, run `opencode service restart`, which also stops the commands that your local agents run, programs that they
+started, and what runs in OpenCode's terminals.
 
 ## Remove the plugin
 
