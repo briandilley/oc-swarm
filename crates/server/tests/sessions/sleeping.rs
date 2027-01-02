@@ -792,15 +792,19 @@ async fn nothing_falls_asleep_right_after_an_outage() {
     place.home.kill_worker().await;
     place.an_hour_passes().await;
     place.home.start_worker_again().await;
-    // Its agent daemon is still open, so the server caught up with it before anything else.
-    for _ in 0..20 {
+    // Its agent daemon is still open, so the server catches up with it before anything else. That takes as long
+    // as the daemon needs to start.
+    let behind = "SELECT count(*)::text FROM sessions WHERE behind";
+    for looks in 1.. {
+        let has_all = place.home.database.text(behind).await == "0";
         let shown = place.home.riley.json(&sandbox).await;
         let state = shown["state"].as_str().unwrap();
         assert!(!["falling-asleep", "asleep"].contains(&state), "{shown}");
+        if has_all && looks >= 20 {
+            break;
+        }
         sleep(Duration::from_millis(250)).await;
     }
-    let behind = "SELECT count(*)::text FROM sessions WHERE behind";
-    assert_eq!(place.home.database.text(behind).await, "0");
     place.home.wait_until(&sandbox, "asleep").await;
 }
 
