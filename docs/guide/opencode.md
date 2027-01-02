@@ -122,8 +122,15 @@ You can close the laptop or change networks at any time, and a short restart of 
 working. OpenCode tries again by itself, and then shows everything that happened, once.
 
 If it breaks while you send a prompt or an answer, OpenCode finds out whether that arrived. If it didn't, your text is still there
-for you to send. Files on their way go on by themselves, followed by their prompt. After more than two minutes, nothing goes by
+for you to send. Files on their way go on by themselves, followed by their prompt. After more than two minutes, no prompt goes by
 itself any more.
+
+If it breaks when you stop an agent, the session says that your stop hasn't reached the server yet, so the agent may still be working.
+OpenCode sends the stop again until it arrives, however long that takes, and then the session says so. If you closed OpenCode, this goes
+on once you open it again. Your next prompt waits for the stop, for up to two minutes.
+
+A late stop ends nothing that you or someone else began since with another prompt, such as on your phone. Allowing a command isn't a
+prompt: if you only did that meanwhile, the stop still ends the agent.
 
 If the server is gone for good, run `/swarm-sign-out`. Then `/swarm` connects to another one.
 

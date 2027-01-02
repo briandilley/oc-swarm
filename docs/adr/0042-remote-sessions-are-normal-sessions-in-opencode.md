@@ -134,8 +134,29 @@ the computer slept is still found then, so no agent works on without its session
 A stop also counts for a prompt that is still on its way, such as over a slow connection. The plugin says with the stop
 which prompt it sent last. If the server doesn't have that yet, it notes the ID and refuses the prompt once it arrives.
 Only the server can tell which of the two came first, so the plugin doesn't try to. Esc also works while the first prompt
-is just creating the remote session, whose ID nobody here knows yet. The plugin then names only the prompt, and repeats
-that after a lost connection, until Alex sends something else.
+is just creating the remote session, whose ID nobody here knows yet. The plugin then names only the prompt.
+
+A stop can get lost with the connection, or its answer can. Then the agent works on, although OpenCode says that it was
+interrupted. So the plugin keeps each stop with the session before it sends it, and sends it again every three seconds
+until the server answers, also after a restart of OpenCode, and from whatever folder that starts in. The session says
+once that the stop hasn't arrived and the agent may still be working, and once what became of it. There is no time limit,
+because an agent that someone stopped should stop. If the stop is more than five minutes old or from before a restart, the
+line says from when it is, as "9 hours ago", because a phone can be in another time zone than its OpenCode.
+
+Someone may have gone on with the session meanwhile, and a late stop mustn't end that. So a repeated stop says up to which
+entry the session was here, and which prompts it had sent. The server compares that with the conversation under its own
+lock, and stops nothing if there is another prompt. Only the server can decide that, because a look before the stop could
+miss one. Allowing a command doesn't count as going on: it continues the work that was stopped. A prompt from a phone right
+before Esc that wasn't here yet does count, so the agent works on then, and the session says so. An older server would
+ignore all this and stop what came later, so it gets no repeated stop. The session then says how to stop the agent by hand.
+
+Alex's next prompt waits for the stop before it, because the server would otherwise take it for one that came after. After
+two minutes, it isn't sent and says why. While a stop is on its way, nothing else appears in the session by itself. What the
+agent did until then comes after the line that the stop arrived.
+
+Nothing repeats forever. Any answer about the stop itself ends it, such as that the session is gone or this computer is
+signed out. If the server has a problem of its own, the plugin asks once a minute, for an hour. What a proxy says while the
+server is away doesn't count.
 
 OpenCode keeps a prompt that waits also after Esc, and comes back to it with whatever is next in the session. So at Esc, the
 plugin notes each prompt that it doesn't know to have arrived, in the same list as those that it sent. Every prompt and every
