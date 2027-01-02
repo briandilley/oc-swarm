@@ -5,7 +5,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs"
 import http from "node:http"
 import net from "node:net"
 import { tmpdir } from "node:os"
@@ -60,6 +60,17 @@ export async function until(condition, explain = () => "") {
 }
 
 const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)))
+
+/**
+ * Puts the program where the worker does, and returns that place. A daemon writes files next to its
+ * program when it starts, and reads them later. With one program for all tests, which run side by
+ * side, it would find those of another daemon half written.
+ */
+export function copyOf(program, home) {
+  const own = join(home, ".swarm-daemon.mjs")
+  copyFileSync(program, own)
+  return own
+}
 
 /**
  * One person's daemon, with the one sandbox that it works in. Programs can take turns in it. If it is
@@ -223,7 +234,7 @@ export class Whole {
     const port = await listen(this.free ??= net.createServer())
     await new Promise((resolve) => this.free.close(resolve))
     this.port = port
-    const child = (this.daemon = spawn(process.execPath, [program], { env: this.environment(port), stdio: ["ignore", "pipe", "pipe"] }))
+    const child = (this.daemon = spawn(process.execPath, [copyOf(program, this.home)], { env: this.environment(port), stdio: ["ignore", "pipe", "pipe"] }))
     this.ended = new Promise((resolve) => child.on("exit", resolve))
     let isReady = false
     for (const stream of [child.stdout, child.stderr])

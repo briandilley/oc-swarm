@@ -60,8 +60,8 @@ test("the daemon does all its work with the oldest worker", async () => {
     return results.map(({ text }) => text).join("\n")
   }
 
-  await riley.turn(session, "See this", [{ name: "dot.png", path: "dot.png", bytes: PICTURE.length }])
-  assert.ok(riley.asked.some(({ text }) => text.includes(PICTURE.toString("base64"))), "the picture didn't arrive")
+  const seen = await riley.turn(session, "See this", [{ name: "dot.png", path: "dot.png", bytes: PICTURE.length }])
+  assert.ok(riley.asked.some(({ text }) => text.includes(PICTURE.toString("base64"))), `the picture didn't arrive: ${JSON.stringify(seen)}`)
   await uses("write", { path: "note.txt", content: "Milk" })
   await uses("edit", { path: "note.txt", oldString: "Milk", newString: "Bread" })
   assert.match(await uses("read", { path: "note.txt" }), /Bread/)

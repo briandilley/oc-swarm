@@ -10,6 +10,7 @@ import { after, afterEach, before, beforeEach, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
 import { OpenAI, SECRET } from "./openai.mjs"
+import { copyOf } from "./whole.mjs"
 
 const DAEMON = fileURLToPath(new URL("../../target/sandbox/agent-daemon.mjs", import.meta.url))
 const HOME_PLAN = "11111111-1111-4111-8111-111111111111"
@@ -49,7 +50,7 @@ class Daemon {
     this.port = await freePort()
     const { PATH } = process.env
     const env = { PATH, HOME: this.home, TMPDIR: this.home, PORT: String(this.port), ...openai.environment() }
-    this.process = spawn(process.execPath, [DAEMON], { env, stdio: ["ignore", "pipe", "pipe"] })
+    this.process = spawn(process.execPath, [copyOf(DAEMON, this.home)], { env, stdio: ["ignore", "pipe", "pipe"] })
     let isReady = false
     for (const stream of [this.process.stdout, this.process.stderr])
       stream.on("data", (text) => {
