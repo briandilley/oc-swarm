@@ -15,7 +15,8 @@ use support::{
     PATIENCE, Peak, Server,
     browser::{Browser, audit, done, person, refused, send_file, sent_file, set_access, zeros},
     command,
-    home::{Home, id},
+    home::id,
+    without_agents::WithoutAgents,
 };
 use tempfile::NamedTempFile;
 use tokio::{
@@ -41,9 +42,9 @@ async fn send_zeros(by: &Browser, name: &str, bytes: usize) -> (Uuid, Response) 
     (file, request.body(zeros(bytes)).send().await.unwrap())
 }
 
-/// What a session in Riley's machine starts with. Its agent never gets it here, because the
-/// tests' worker has none.
-async fn new_session(home: &Home, by: &Browser) -> Value {
+/// What a session in Riley's machine starts with. Its agent never gets it here, because there is none, see
+/// [`WithoutAgents`].
+async fn new_session(home: &WithoutAgents, by: &Browser) -> Value {
     let connection = json!({
         "name": "Work", "provider": "compatible", "address": "https://model.test/v1", "key": KEY
     });
@@ -60,14 +61,8 @@ fn with(new: &Value, files: &[Uuid]) -> Value {
     new
 }
 
-async fn home() -> Home {
-    let home = Home::new().await;
-    home.use_image("alpine:3.20").await;
-    home
-}
-
 /// Waits until the server has so many files, and the contents of so many.
-async fn has(home: &Home, files: usize, contents: usize) {
+async fn has(home: &WithoutAgents, files: usize, contents: usize) {
     let folder = home.database.waiting_files();
     let mut found = (String::new(), 0);
     let expected = (files.to_string(), contents);
@@ -84,7 +79,7 @@ async fn has(home: &Home, files: usize, contents: usize) {
 
 #[tokio::test]
 async fn files_wait_encrypted_and_go_with_their_prompt() {
-    let home = home().await;
+    let home = WithoutAgents::new().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
     let contents = "planted ".repeat(5 * MB / 16);
@@ -130,7 +125,7 @@ async fn files_wait_encrypted_and_go_with_their_prompt() {
 
 #[tokio::test]
 async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
-    let home = home().await;
+    let home = WithoutAgents::new().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
     let (whole, lost) = (sent_file(riley, "whole", "whole").await, Uuid::new_v4());
@@ -230,7 +225,7 @@ async fn a_prompt_arrives_with_all_of_its_files_or_not_at_all() {
 
 #[tokio::test]
 async fn files_have_limits() {
-    let home = home().await;
+    let home = WithoutAgents::new().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
     let (_, large) = send_zeros(riley, "large", 200 * MB + 1).await;
@@ -276,7 +271,7 @@ async fn files_have_limits() {
 
 #[tokio::test]
 async fn a_large_file_is_never_in_memory_as_a_whole() {
-    let home = home().await;
+    let home = WithoutAgents::new().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
     sent_file(riley, "small", vec![0; MB]).await;
@@ -300,8 +295,7 @@ async fn files_leave_room_on_the_disk() {
     let free = |bytes: usize| fs::write(space.path(), bytes.to_string()).unwrap();
     free(2048 * MB + 10);
     let server = [("SWARM_TEST_FREE_SPACE", space.path().to_str().unwrap())];
-    let home = Home::with_both(&[], &server).await;
-    home.use_image("alpine:3.20").await;
+    let home = WithoutAgents::with(&server).await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
     let fits = sent_file(riley, "fits", vec![1; 10]).await;
@@ -345,7 +339,7 @@ async fn files_leave_room_on_the_disk() {
 }
 
 /// How often a session says that a prompt was taken back, and whether it still waits for a place.
-async fn taken_back(home: &Home, session: &str) -> String {
+async fn taken_back(home: &WithoutAgents, session: &str) -> String {
     let asked = format!(
         "SELECT (SELECT count(*) FROM session_entries WHERE session_id = s.id
                  AND entry->>'type' = 'dropped') || ' ' || (waits_since IS NOT NULL)
@@ -358,7 +352,7 @@ async fn taken_back(home: &Home, session: &str) -> String {
 /// when they were in the database.
 #[tokio::test]
 async fn a_restore_takes_back_prompts_whose_files_are_gone() {
-    let mut home = home().await;
+    let mut home = WithoutAgents::new().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
     let mut sessions = Vec::new();
@@ -390,7 +384,7 @@ async fn a_restore_takes_back_prompts_whose_files_are_gone() {
 /// Without the key, nobody can read them any more, and a prompt says little without its files.
 #[tokio::test]
 async fn a_new_encryption_key_drops_prompts_with_files() {
-    let mut home = home().await;
+    let mut home = WithoutAgents::new().await;
     let riley = &home.riley;
     let new = new_session(&home, riley).await;
     let file = sent_file(riley, "photo.png", "x").await;
