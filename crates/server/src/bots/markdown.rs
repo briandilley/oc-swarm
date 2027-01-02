@@ -56,77 +56,134 @@ pub fn with_addresses(text: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// Whether what follows could be an address. In code within a line, such as `all[0](one)`, it mostly can't.
-fn could_be_address(text: &str) -> bool {
-    let end = text.find([')', '\n']).unwrap_or(text.len());
-    let is_word = |one: char| one.is_alphanumeric() || " _,'\"-#".contains(one);
-    !text[..end].chars().all(is_word) || text[..end].trim().is_empty() && end == text.len()
+/// Finds the next of some signs in a line, and remembers it. So a line that is full of beginnings without an end is
+/// still only read once.
+struct Next<'a, F> {
+    line: &'a str,
+    is: F,
+    /// From where it looked, and what it found.
+    last: Option<(usize, usize)>,
+}
+
+impl<'a, F: Fn(char) -> bool> Next<'a, F> {
+    const fn new(line: &'a str, is: F) -> Self {
+        Self {
+            line,
+            is,
+            last: None,
+        }
+    }
+
+    /// The end of the line if there is none.
+    fn from(&mut self, from: usize) -> usize {
+        match self.last {
+            Some((looked, found)) if looked <= from && from <= found => found,
+            _ => {
+                let found = self.line[from..].find(&self.is);
+                let found = found.map_or(self.line.len(), |at| from + at);
+                self.last = Some((from, found));
+                found
+            }
+        }
+    }
+}
+
+/// A text, and where in it words of a link could begin.
+#[derive(Default)]
+struct Out {
+    text: String,
+    /// Each `[` after the last `]`.
+    begins: Vec<usize>,
+}
+
+impl Out {
+    fn push(&mut self, more: &str) {
+        for (at, sign) in more.match_indices(['[', ']']) {
+            if sign == "[" {
+                self.begins.push(self.text.len() + at);
+            } else {
+                self.begins.clear();
+            }
+        }
+        self.text.push_str(more);
+    }
 }
 
 fn line_with_addresses(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(at) = rest.find(['<', ']']) {
-        let (before, found) = rest.split_at(at);
-        out.push_str(before);
+    let end = line.len();
+    let mut out = Out::default();
+    let mut signs = Next::new(line, |one| "<]".contains(one));
+    let mut ends = Next::new(line, |one| one == '>');
+    let mut bars = Next::new(line, |one| one == '|');
+    let mut colons = Next::new(line, |one| one == ':');
+    let mut closes = Next::new(line, |one| one == ')');
+    let mut spaces = Next::new(line, char::is_whitespace);
+    let mut letters = Next::new(line, |one| !one.is_whitespace());
+    // In code within a line, such as `all[0](one)`, there is mostly nothing else, and an address has more.
+    let mut odd = Next::new(line, |one| {
+        !one.is_alphanumeric() && !" _,'\"-#".contains(one)
+    });
+    let mut unplain = Next::new(line, |one| one.is_whitespace() || "()<>[]\\".contains(one));
+    let mut at = 0;
+    loop {
+        let found = signs.from(at);
+        out.push(&line[at..found]);
+        if found == end {
+            return out.text;
+        }
+        let after = found + 1;
+        at = after;
         // Slack's own form, `<address|words>`.
-        if let Some(sign) = found.strip_prefix('<') {
-            let link = sign.split_once('>').and_then(|(sign, after)| {
-                let (address, words) = sign.split_once('|')?;
-                Some((address, words, after))
-            });
-            let is_address = |one: &str| one.contains(':') && !one.contains(char::is_whitespace);
-            match link.filter(|(address, ..)| is_address(address)) {
-                Some((address, words, after)) => {
-                    out.push_str(&format!("{words} ({address})"));
-                    rest = after;
-                }
-                None => {
-                    out.push('<');
-                    rest = sign;
-                }
+        if line[found..].starts_with('<') {
+            let (bar, close) = (bars.from(after), ends.from(after));
+            let mut is_address = || colons.from(after) < bar && spaces.from(after) >= bar;
+            if close < end && bar < close && is_address() {
+                let (address, words) = (&line[after..bar], &line[bar + 1..close]);
+                out.push(&format!("{words} ({address})"));
+                at = close + 1;
+            } else {
+                out.push("<");
             }
             continue;
         }
-        let after = &found[1..];
-        if let Some(target) = after.strip_prefix('(').filter(|one| could_be_address(one)) {
-            // The usual form, `[words](address)`.
-            let is_plain = |one: char| !one.is_whitespace() && !"()<>[]\\".contains(one);
-            let end = target
-                .find(')')
-                .filter(|end| target[..*end].chars().all(is_plain));
-            let words = out.rfind('[').filter(|from| !out[*from..].contains(']'));
-            if let (Some(end), Some(from)) = (end, words) {
-                let (address, words) = (&target[..end], out.split_off(from));
+        let target = after + 1;
+        if line[after..].starts_with('(') {
+            let close = closes.from(target);
+            let could_be_address =
+                odd.from(target) < close || close == end && letters.from(target) == end;
+            if could_be_address {
+                at = target;
+                // The usual form, `[words](address)`.
+                let is_link = close < end && unplain.from(target) == close;
+                let Some(from) = out.begins.pop().filter(|_| is_link) else {
+                    // With a space in between, it is no link, and people see all of it.
+                    out.push("] (");
+                    continue;
+                };
+                let (address, words) = (&line[target..close], out.text.split_off(from));
                 // Slack shows a picture as a link too.
-                if out.ends_with('!') {
-                    out.pop();
+                if out.text.ends_with('!') {
+                    out.text.pop();
                 }
                 let words = words[1..].trim();
                 if words.is_empty() || words == address {
-                    out.push_str(address);
+                    out.push(address);
                 } else {
-                    out.push_str(&format!("{words} ({address})"));
+                    out.push(&format!("{words} ({address})"));
                 }
-                rest = &target[end + 1..];
-            } else {
-                // With a space in between, it is no link, and people see all of it.
-                out.push_str("] (");
-                rest = target;
+                at = close + 1;
+                continue;
             }
-        } else if let Some(target) = after.strip_prefix(':') {
+        } else if line[after..].starts_with(':') {
             // Says elsewhere where the words of a link lead, as `[words]: address`.
-            let word = target.split_whitespace().next().unwrap_or_default();
-            let leads = target.trim().is_empty() || could_be_address(word);
-            out.push_str(if leads { "] :" } else { "]:" });
-            rest = target;
-        } else {
-            out.push(']');
-            rest = after;
+            let word = letters.from(target);
+            let leads = word == end || odd.from(word) < closes.from(word).min(spaces.from(word));
+            out.push(if leads { "] :" } else { "]:" });
+            at = target;
+            continue;
         }
+        out.push("]");
     }
-    out.push_str(rest);
-    out
 }
 
 /// An answer in parts, each a message of its own. `without_calls` takes away what would call people in the service.
@@ -183,10 +240,100 @@ pub fn split(text: &str, longest: usize) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     const LONGEST: usize = 1_000;
+    /// In bytes. One text of an agent has at most 100,000 characters.
+    const LARGEST: usize = 100_000;
+
+    /// Gives a service large answers of every odd kind. `becomes` says how many bytes it makes out of one. That
+    /// has to be little more than it was, and without much work, because other things wait meanwhile.
+    pub fn stays_small(becomes: impl Fn(&str) -> usize) {
+        let again = |part: &str| part.repeat(LARGEST / part.len());
+        let mut all: Vec<String> = [
+            "a",
+            "a ",
+            "a\n",
+            "\n",
+            " ",
+            "é",
+            "\u{f8f0}",
+            "\0",
+            "\\",
+            "&",
+            "-# a\n",
+            "> ",
+            "[",
+            "](",
+            "]( ",
+            "]: ",
+            "[](",
+            "[a](b)",
+            "![a](b:c)",
+            "<",
+            ">",
+            "<a:b|c>",
+            "<a:b",
+            "<!here>",
+            "<!a",
+            "<@1>",
+            "`",
+            "``",
+            "` ",
+            "a```",
+            "```\n",
+            "````\n",
+            "```a\nb\n",
+            "```\na\n```\n",
+            "~~~\n",
+            "|",
+            "|\n",
+            "-|-\n",
+            "a|b\n-|--\n",
+            "a|b\n-|--\nc|d\n\n",
+        ]
+        .map(again)
+        .into();
+        // Something that is long once, and then many short lines that could each get as long.
+        for (long, short) in [
+            ("`", "\na"),
+            ("`", "\n`"),
+            ("```", "\na"),
+            ("|", "\n|a|"),
+            ("[", "\n]("),
+            ("> ", "\n> ```"),
+        ] {
+            let half = |part: &str| part.repeat(LARGEST / 2 / part.len());
+            all.push(half(long) + &half(short));
+            all.push(format!(
+                "a|b|c\n-|--|-\n{}|b|c{}",
+                half(long),
+                half("\nd||e")
+            ));
+        }
+        for lines in [10, 40, 200, 1_000] {
+            let rows = "\nd||e".repeat(lines);
+            all.push(again(&format!(
+                "a|b|c\n-|--|-\n{}|b|c{rows}\n\n",
+                "a".repeat(lines)
+            )));
+            all.push(again(&format!(
+                "```{}\n{}```\n",
+                "a".repeat(lines),
+                "a\n".repeat(lines)
+            )));
+        }
+        for text in all {
+            let began = Instant::now();
+            let size = becomes(&text);
+            let kind: String = text.chars().take(30).collect();
+            assert!(size < 6 * text.len(), "{kind:?}: {size} bytes");
+            assert!(began.elapsed() < Duration::from_secs(5), "{kind:?}");
+        }
+    }
 
     #[test]
     fn people_see_where_each_link_leads() {

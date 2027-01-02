@@ -437,4 +437,25 @@ mod tests {
         assert_eq!(file("external").address, None);
         assert_eq!(file("tombstone").address, None);
     }
+
+    #[test]
+    fn a_large_answer_stays_small() {
+        crate::bots::markdown::tests::stays_small(|text| {
+            // Also before those are left out that are too many.
+            let all = in_parts(text, LONGEST_PART, without_calls);
+            let sizes = parts(text).into_iter().flat_map(|part| {
+                [false, true].map(|plain| {
+                    let (short, blocks) = message(&Content::Answer {
+                        part: part.clone(),
+                        model: Some("test-model".into()),
+                        hint: None,
+                        plain,
+                    });
+                    short.len() + blocks.to_string().len()
+                })
+            });
+            let all = all.iter().map(String::len).sum::<usize>();
+            all.max(sizes.sum::<usize>() / 2)
+        });
+    }
 }

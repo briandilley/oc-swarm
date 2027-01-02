@@ -628,4 +628,19 @@ mod tests {
         let code = "```\na | b\n--|--\n```";
         assert_eq!(with_tables(code), code);
     }
+
+    #[test]
+    fn a_large_answer_stays_small() {
+        crate::bots::markdown::tests::stays_small(|text| {
+            let sizes = parts(text).into_iter().flat_map(|part| {
+                [false, true].map(|plain| {
+                    let written = answer(part.clone(), Some("test-model"), plain);
+                    let file = written.file.map_or(0, |file| file.len());
+                    written.fields.to_string().len() + file
+                })
+            });
+            // Discord only gets one of the two at a time.
+            sizes.sum::<usize>() / 2
+        });
+    }
 }
