@@ -242,8 +242,10 @@ struct Work {
     meter: Meter,
     network: Arc<Network>,
     links: Arc<Links>,
-    /// Connecting to helpers.
-    connecting: JoinSet<()>,
+    /// Each connects to one sandbox's helper and saves names for commits there. At most one for each
+    /// sandbox, so that a slow one undoes nothing, and nothing piles up for a sandbox that never
+    /// answers.
+    connecting: HashMap<String, JoinSet<()>>,
     daemon: Program,
     /// Each keeps one agent daemon running.
     daemons: HashMap<String, JoinSet<()>>,
@@ -339,7 +341,7 @@ impl Work {
             meter,
             network,
             links,
-            connecting: JoinSet::new(),
+            connecting: HashMap::new(),
             daemon,
             daemons: HashMap::new(),
             sizes: HashMap::new(),
@@ -432,8 +434,10 @@ impl Work {
         if let Some((_, _, mut work)) = self.setting_up.take() {
             work.shutdown().await;
         }
+        for (_, mut work) in self.connecting.drain() {
+            work.shutdown().await;
+        }
         self.links.keep_only(&HashSet::new());
-        self.connecting.shutdown().await;
         self.jobs.shutdown().await;
         self.busy.clear();
         self.running.send_replace(HashMap::new());
@@ -482,8 +486,12 @@ impl Work {
 
     /// Stays connected to every running sandbox, and to no others.
     fn connect_running(&mut self) {
-        while self.connecting.try_join_next().is_some() {}
         let running = self.running.borrow().clone();
+        // First, because they use the connections.
+        self.connecting.retain(|id, work| {
+            while work.try_join_next().is_some() {}
+            running.contains_key(id) && !work.is_empty()
+        });
         self.links.keep_only(&running.keys().cloned().collect());
         self.daemons.retain(|id, _| running.contains_key(id));
         for (id, Running { agent, authors, .. }) in running {
@@ -500,11 +508,16 @@ impl Work {
                 });
             } else if !self.links.is_connected(&id) || !self.links.has_authors(&id, &authors) {
                 let links = self.links.clone();
-                // They log what goes wrong, and the next look tries again.
-                self.connecting.spawn(async move {
-                    if links.connect(&id).await.is_ok() {
-                        links.write_authors(&id, authors).await;
-                    }
+                // One that is still at it finds out by itself what is wanted now. They log what goes
+                // wrong, and the next look tries again.
+                self.connecting.entry(id).or_insert_with_key(|id| {
+                    let (id, mut work) = (id.clone(), JoinSet::new());
+                    work.spawn(async move {
+                        if links.connect(&id).await.is_ok() {
+                            links.write_authors(&id).await;
+                        }
+                    });
+                    work
                 });
             }
         }

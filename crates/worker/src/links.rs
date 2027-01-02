@@ -59,8 +59,8 @@ pub struct Links {
     models: Arc<Semaphore>,
     /// The same for all agent daemons.
     agent_models: Arc<Semaphore>,
-    /// Whose name each sandbox got for commits.
-    authors: Mutex<HashMap<String, Authors>>,
+    /// Whose name each sandbox has for commits.
+    authors: Mutex<HashMap<String, Saved>>,
     /// Which network each sandbox should have.
     chosen: Mutex<HashMap<String, NetworkKind>>,
 }
@@ -71,6 +71,15 @@ pub struct Authors {
     pub usual: Option<Author>,
     /// In the folders of single sessions.
     pub folders: Vec<FolderAuthor>,
+}
+
+/// The names that a sandbox has in its files.
+#[derive(Default)]
+struct Saved {
+    /// Missing until all of them are there, and while they change.
+    authors: Option<Authors>,
+    /// How many files for single folders there may be, also from tries that failed.
+    files: usize,
 }
 
 /// A running sandbox as its backend describes it, whatever the server says.
@@ -174,61 +183,78 @@ impl Links {
 
     /// Whether a sandbox has this name for commits already.
     pub fn has_authors(&self, id: &str, wanted: &Authors) -> bool {
-        let authors = self.authors.lock().unwrap_or_else(PoisonError::into_inner);
-        authors.get(id) == Some(wanted)
+        let saved = self.authors.lock().unwrap_or_else(PoisonError::into_inner);
+        saved.get(id).and_then(|saved| saved.authors.as_ref()) == Some(wanted)
     }
 
-    /// Saves in a sandbox whose name is in commits that are made there.
-    pub async fn write_authors(self: &Arc<Self>, id: &str, wanted: Authors) {
-        let authors = || self.authors.lock().unwrap_or_else(PoisonError::into_inner);
-        // First, so that a slow sandbox isn't asked again meanwhile.
-        let before = authors().insert(id.into(), wanted.clone());
-        let write = async {
-            let sandbox = self.running(id).context(NOT_RUNNING)?;
-            let folders = sandbox.backend.folders(id);
-            let path = folders.at_home(GIT_AUTHOR);
-            // Git can only take what counts for one folder from a file of its own.
-            let (mut all, mut others) = (String::new(), Vec::new());
-            if let Some(author) = &wanted.usual {
-                all = git_settings(author);
+    /// Saves in a sandbox whose name is in commits that are made there, until that is what is wanted
+    /// by then. Never call this twice at once for the same sandbox. The slower one could undo what
+    /// the other has just saved.
+    pub async fn write_authors(self: &Arc<Self>, id: &str) {
+        let wanted = || self.running(id).map(|sandbox| sandbox.authors);
+        while let Some(authors) = wanted()
+            && !self.has_authors(id, &authors)
+        {
+            // The disk may be full, for example.
+            let done = self.save_authors(id, &authors).await.map_err(Failure::from);
+            self.problems
+                .note(format!("saving a name for commits in sandbox {id}"), &done);
+            if done.is_err() && wanted() == Some(authors) {
+                return;
             }
-            for one in &wanted.folders {
-                let (Some(author), true) = (&one.author, is_folder(&one.folder)) else {
-                    continue;
-                };
-                let settings = git_settings(author);
-                let known = others.iter().position(|other| *other == settings);
-                let number = known.unwrap_or_else(|| {
-                    others.push(settings);
-                    others.len() - 1
-                });
-                let (workspace, folder) = (&folders.workspace, &one.folder);
-                all += &format!(
-                    "[includeIf \"gitdir:{workspace}/{folder}/\"]\n\tpath = {path}-{number}\n"
-                );
-            }
-            for (number, settings) in others.iter().enumerate() {
-                let path = format!("{path}-{number}");
-                agents::write(self, id, &path, settings.as_bytes()).await?;
-            }
-            match all.is_empty() {
-                true => agents::remove(self, id, &path).await?,
-                false => agents::write(self, id, &path, all.as_bytes()).await?,
-            }
-            // At most one for each folder that there was.
-            for number in others.len()..before.map_or(0, |before| before.folders.len()) {
-                agents::remove(self, id, &format!("{path}-{number}")).await?;
-            }
-            Ok(())
-        };
-        let done: anyhow::Result<()> = write.await;
-        // The disk may be full, for example.
-        let done = done.map_err(Failure::from);
-        if done.is_err() {
-            authors().remove(id);
         }
-        self.problems
-            .note(format!("saving a name for commits in sandbox {id}"), &done);
+    }
+
+    async fn save_authors(self: &Arc<Self>, id: &str, wanted: &Authors) -> anyhow::Result<()> {
+        let folders = self.running(id).context(NOT_RUNNING)?.backend.folders(id);
+        let path = folders.at_home(GIT_AUTHOR);
+        // Git can only take what counts for one folder from a file of its own.
+        let (mut all, mut others) = (String::new(), Vec::new());
+        if let Some(author) = &wanted.usual {
+            all = git_settings(author);
+        }
+        for one in &wanted.folders {
+            let (Some(author), true) = (&one.author, is_folder(&one.folder)) else {
+                continue;
+            };
+            let settings = git_settings(author);
+            let known = others.iter().position(|other| *other == settings);
+            let number = known.unwrap_or_else(|| {
+                others.push(settings);
+                others.len() - 1
+            });
+            let (workspace, folder) = (&folders.workspace, &one.folder);
+            all += &format!(
+                "[includeIf \"gitdir:{workspace}/{folder}/\"]\n\tpath = {path}-{number}\n"
+            );
+        }
+        let saved = || self.authors.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = {
+            let mut saved = saved();
+            let saved = saved.entry(id.into()).or_default();
+            saved.authors = None;
+            saved.files = saved.files.max(others.len());
+            saved.files
+        };
+        for (number, settings) in others.iter().enumerate() {
+            let path = format!("{path}-{number}");
+            agents::write(self, id, &path, settings.as_bytes()).await?;
+        }
+        match all.is_empty() {
+            true => agents::remove(self, id, &path).await?,
+            false => agents::write(self, id, &path, all.as_bytes()).await?,
+        }
+        for number in others.len()..files {
+            agents::remove(self, id, &format!("{path}-{number}")).await?;
+        }
+        // Only now. Not if it has stopped meanwhile, because it may come back without them.
+        if let Some(saved) = saved().get_mut(id) {
+            *saved = Saved {
+                authors: Some(wanted.clone()),
+                files: others.len(),
+            };
+        }
+        Ok(())
     }
 
     /// What each sandbox should have from now on. Nobody gets into one that still has more.
