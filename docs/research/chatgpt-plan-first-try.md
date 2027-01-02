@@ -10,15 +10,21 @@ server at `7eb9e7b`. Signing in worked, the account's models appeared, and an ag
 times and used tools, there those of a shared browser. The other lines haven't been tried with a
 real plan. Whoever tries one should write down what happened.
 
+On 2027-01-01, at about 18:30, the same account was used for another computer, on the web page with Safari on an iPhone,
+with 0.1.0-beta.21. The address arrived whole, with `code`, `scope`, `state`, `iss` and `client_id`,
+less than two minutes after allowing it. That didn't sign them in, and that version didn't say why. Left over are a refusal by OpenAI's
+token address, an answer without a login, and one with an ID token that isn't right. Since then, each of
+them has its own words.
+
 Never copy a link, an address from the browser or a login into an issue. The agent daemon's
 messages have none of them.
 
 | Try | What should happen | If we were wrong |
 | --- | --- | --- |
-| Sign in with a browser on the same computer | OpenAI's page names "OpenCode Swarm" and asks to use the plan. The browser then says to go back to OpenCode, which shows the account. | OpenAI's page shows an error, or OpenCode says "OpenAI didn't accept this sign-in". |
+| Sign in with a browser on the same computer | OpenAI's page names "OpenCode Swarm" and asks to use the plan. The browser then says to go back to OpenCode, which shows the account. | OpenAI's page shows an error, or OpenCode says that OpenAI refused it or that something was missing. Write down these words, with the code in brackets. |
 | Sign in over SSH, with the link opened on a phone | The phone can't open the last page. Its address starts with `http://127.0.0.1`, and pasting that works. | The phone hides or shortens the address, or searches for it. |
 | Sign in on the web page, with an iPhone and with an Android phone | The page shows how to copy the address there, and pasting it works. | The words don't fit what the phone shows. They are in `web/src/pages/copying.ts`. |
-| Leave out the end of the address when pasting | It says that OpenAI didn't accept it, and works with a new address. | The next try fails too. |
+| Leave out the end of the address when pasting | It says that the end is missing, or that OpenAI didn't accept it, and works with a new address. | The next try fails too. |
 | Sign in, but don't allow to use the plan | It says so, and OpenAI asks again the next time. | It counts as signed in, or OpenAI never asks again. |
 | Sign out of the swarm and in again with the same account | It works. Look whether **Login connections** in ChatGPT then has one "OpenCode Swarm" or two. | Old entries stay there, and people can't tell them apart. |
 | Add the same account twice, under two names | OpenCode says that you already have it, and keeps one. | Both stay, because OpenAI issued another client ID. One may then end the other. |

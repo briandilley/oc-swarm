@@ -65,7 +65,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 
 - **An agent in the swarm with a real API key or a shared local model.** Claude and ChatGPT plans were tried, see above
 - Hearing of an [agent that works for long](opencode.md#agents-that-work-for-long). Our tests set the hours instead of waiting for them
-- Signing in to ChatGPT on the web page. Nobody has copied the address on a real phone yet
+- Signing in to ChatGPT on the web page. Somebody tried it with Safari on a real iPhone. The address arrived whole, but
+  that didn't sign them in, and we don't know why yet
 - The same Claude or ChatGPT plan on several computers
 - The [list of repositories](opencode.md#choose-a-repository) of a real GitHub account, several accounts of one person, and an organization with a sign-in of its own (SAML)
 - [The image and its script](hosts.md#the-image-and-its-script). Our tests set it up in `debian:13` and `ubuntu:26.04` through a real server and Docker, with the real

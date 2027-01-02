@@ -9,9 +9,9 @@ import { mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-import { createLocalJWKSet, decodeJwt, type JSONWebKeySet, jwtVerify } from "jose"
+import { createLocalJWKSet, decodeJwt, errors, type JSONWebKeySet, jwtVerify } from "jose"
 
-import { MISTAKES, readPasted } from "../../plugin/src/pasted"
+import { inBrackets, MISTAKES, readPasted, whyEnded } from "../../plugin/src/pasted"
 
 /** How this introduces itself to OpenAI, there and in each request. */
 const NAME = "OpenCode Swarm"
@@ -63,15 +63,58 @@ const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const AGAIN = "Start signing in again."
 const SAYS = {
   already: "You are already signed in with this one.",
-  declined: "You didn't allow this in ChatGPT. Open OpenAI's page again if you want to.",
-  refused:
-    "OpenAI didn't accept this. Maybe the end of the address was missing. Open OpenAI's page again and copy the new address.",
+  otherIssuer:
+    "This address doesn't say that it comes from OpenAI, so it wasn't used. Copy all of it again. Your sign-in is still open.",
+  noClient: "OpenAI didn't finish setting up this sign-in. Open OpenAI's page again and go through all of it.",
+  broken:
+    "Something went wrong in your agent, so you aren't signed in. Open OpenAI's page again. If this happens again, tell the server's administrator.",
   noPlan: `You signed in, but didn't let agents use your ChatGPT plan. ${AGAIN} Allow it on OpenAI's page.`,
   another:
     "That is another ChatGPT account than on your other computer, so nothing was saved here. Sign in again with the same one, or add this one as an account of its own.",
   other: "That is another ChatGPT account than before. Sign in with the same one, or add the other one by itself.",
   unreachable: `OpenAI can't be reached right now. ${AGAIN}`,
   unsaved: `Your login couldn't be saved on this machine. ${AGAIN}`,
+}
+
+/**
+ * Why OpenAI gave no login. It only sends a short code, and the same one for several causes. So this
+ * says what people can check, the easiest first. `isNew` if the address brought OpenAI's client.
+ */
+function whyRefused(status: number, error: string | undefined, isNew: boolean) {
+  const code = inBrackets(error) || ` (${status})`
+  if (status === 429 || status >= 500) return `OpenAI has a problem right now${code}. Wait a moment, then open OpenAI's page again.`
+  if (error === "invalid_grant")
+    return `OpenAI didn't accept this sign-in${code}. It doesn't say why. Probably either the account has no ChatGPT Plus or Pro, or too much time passed after you allowed it. Look at chatgpt.com which account your browser is signed in to, and which plan that has. Then open OpenAI's page again, and if you copy the new address, copy all of it and paste it right away. If it still doesn't work, tell the server's administrator.`
+  if (error === "invalid_client" && isNew)
+    return `OpenAI doesn't know the client in this address${code}. Probably the end of the address was missing. Open OpenAI's page again and copy all of the new address.`
+  return `OpenAI refused this sign-in${code}. Open OpenAI's page again. If this happens again, tell the server's administrator.`
+}
+
+/** OpenAI accepted it, but something in its answer is missing. */
+const whyIncomplete = (missing: "answer" | "access_token" | "refresh_token") =>
+  missing === "answer"
+    ? "OpenAI accepted this sign-in, but its answer didn't arrive whole. Open OpenAI's page again."
+    : `OpenAI accepted this sign-in, but sent no login for your agents (no ${missing}). Open OpenAI's page again and allow everything that it asks for.`
+
+/** OpenAI accepted it, but nobody can tell for whom. The reason is one of ours, never from the login. */
+function whyUnverified(reason: string) {
+  const next = ["expired", "too early"].includes(reason)
+    ? "Ask the server's administrator to look whether the clock of the computer where your agent runs is right. Then open OpenAI's page again."
+    : "Open OpenAI's page again. If this happens again, tell the server's administrator."
+  return `OpenAI accepted this sign-in, but nothing was saved, because your agent couldn't check whose it is (${reason}). ${next}`
+}
+
+/** What was wrong with an ID token, in a few words without anything from it. */
+function reasonOf(error: unknown) {
+  if (error instanceof errors.JWKSNoMatchingKey || error instanceof errors.JWKSMultipleMatchingKeys) return "key"
+  if (error instanceof errors.JWSSignatureVerificationFailed) return "signature"
+  if (error instanceof errors.JOSEAlgNotAllowed) return "algorithm"
+  if (error instanceof errors.JWTExpired) return "expired"
+  if (!(error instanceof errors.JWTClaimValidationFailed)) return "form"
+  // These names are from what we ask for.
+  const names: Record<string, string> = { aud: "audience", iss: "issuer", nbf: "too early", sub: "account", exp: "end", iat: "time", nonce: "nonce" }
+  const name = names[error.claim] ?? "content"
+  return error.reason === "missing" ? `no ${name}` : name
 }
 
 type Tokens = {
@@ -132,6 +175,8 @@ type Answer = {
 export class Ended extends Error {}
 /** OpenAI doesn't answer. The login may be fine. */
 export class Unreachable extends Error {}
+/** Nobody can tell for whom a new login is. Its message is the reason, in a few words. */
+class Unverified extends Error {}
 
 /** For whom a login is, as a code that only makes sense with the number of the same daemon. */
 const accountOf = (host: string, sub: string) => createHash("sha256").update(`${host} ${sub}`).digest("base64url")
@@ -149,7 +194,7 @@ const random = () => randomBytes(32).toString("base64url")
 const text = (value: unknown) => (typeof value === "string" && value ? value : undefined)
 
 /** OpenAI has two forms for errors. */
-const codeOf = ({ error }: Answer) => text(error) ?? text((error as { code?: unknown } | undefined)?.code) ?? "unknown"
+const errorOf = ({ error }: Answer) => text(error) ?? text((error as { code?: unknown } | undefined)?.code)
 
 /** Asks OpenAI, and nobody that it would send this to. */
 export async function ask(address: string, init: RequestInit = {}, longest = LONGEST_ANSWER) {
@@ -166,10 +211,11 @@ export async function ask(address: string, init: RequestInit = {}, longest = LON
 const post = (address: string, form: Record<string, string>, longest?: number) =>
   ask(address, { method: "POST", body: new URLSearchParams(form) }, longest)
 
+/** Returns nothing if it isn't JSON, or broke off. */
 const read = (answer: Response) =>
   answer.json().then(
     (body) => (body ?? {}) as Answer,
-    () => ({}) as Answer,
+    () => undefined,
   )
 
 /** Replaces a file in one step, so that it is always either the one before or this one. */
@@ -390,30 +436,35 @@ class Login {
       const attempt = this.attempts.get(state)
       if (!attempt || attempt.until < Date.now()) return { problem: MISTAKES.earlier }
       if (`${url.origin}${url.pathname}` !== attempt.redirect) return { problem: MISTAKES.another }
-      if (answer.has("error")) {
+      // Who gave the answer comes before anything else in it: https://datatracker.ietf.org/doc/html/rfc9207
+      // OpenAI sends it, but its guide for this sign-in doesn't, so it may be missing.
+      if (answer.getAll("iss").some((issuer) => issuer !== ISSUER)) return { problem: SAYS.otherIssuer }
+      const error = answer.get("error")
+      if (error !== null) {
         this.attempts.delete(state)
-        const declined = answer.get("error") === "access_denied"
-        return { problem: declined ? SAYS.declined : SAYS.refused }
+        this.say(`OpenAI's page ended a sign-in with an error${inBrackets(error)}`)
+        return { problem: whyEnded(error) }
       }
       const code = answer.get("code")
       const client = answer.get("client_id") ?? attempt.client
       // OpenAI issues one with the first sign-in, so its end is missing. All of it still works.
-      if (!client || (attempt.client && client !== attempt.client)) return { problem: MISTAKES.noEnd }
+      if (!code || !client || (attempt.client && client !== attempt.client)) return { problem: MISTAKES.noEnd }
       this.attempts.delete(state)
-      if (!code || client === NEW_CLIENT) return { problem: SAYS.refused }
+      if (client === NEW_CLIENT) return { problem: SAYS.noClient }
       this.hide(code)
       try {
         return await this.exchange(code, client, attempt, host, others, whose)
       } catch (error) {
-        this.say(`can't sign in to ChatGPT: ${error}`)
-        return { problem: error instanceof Unreachable ? SAYS.unreachable : SAYS.refused }
+        this.say(`can't sign in to ChatGPT: ${error instanceof Unverified ? `couldn't check whose login it is: ${error.message}` : error}`)
+        if (error instanceof Unreachable) return { problem: SAYS.unreachable }
+        return { problem: error instanceof Unverified ? whyUnverified(error.message) : SAYS.broken }
       }
     })
 
   private exchange = async (
     code: string,
     client: string,
-    { verifier, nonce, redirect }: Attempt,
+    { verifier, nonce, redirect, client: known }: Attempt,
     host: string,
     others: Login[],
     whose: Whose | undefined,
@@ -426,22 +477,35 @@ class Login {
       redirect_uri: redirect,
       resource: API,
     })
-    const body = await read(answer)
+    const whole = await read(answer)
+    const body = whole ?? {}
     const tokens = this.tokens(body)
-    if (!answer.ok || !tokens) {
-      this.say(`OpenAI refused a sign-in: ${answer.status} ${codeOf(body)}`)
-      // The next try starts without this client. It may be cut off, if the pasted address was.
-      return { problem: SAYS.refused }
+    // Either way, the next try starts without this client. It may be cut off, if the pasted address was,
+    // and with it, nobody could choose another account.
+    if (!answer.ok) {
+      const error = errorOf(body)
+      this.say(`OpenAI refused a sign-in: ${answer.status}${inBrackets(error)}`)
+      return { problem: whyRefused(answer.status, error, !known) }
+    }
+    if (!tokens) {
+      const missing = !whole ? "answer" : text(body.access_token) ? "refresh_token" : "access_token"
+      this.say(`OpenAI accepted a sign-in, but this is missing: ${missing}`)
+      return { problem: whyIncomplete(missing) }
     }
     let kept = false
     try {
-      const { sub, email } = await this.verify(text(body.id_token) ?? "", client, nonce)
+      const { sub, email } = await this.verify(text(body.id_token), client, nonce)
       if (whose && accountOf(whose.host, sub) !== whose.account) return { problem: SAYS.another, another: true }
       const compared = whose && { compared: true as const }
       const account = accountOf(host, sub)
       if (this.saved.account && this.saved.account !== account) return { problem: SAYS.other }
       if (!(text(body.scope) ?? "").split(" ").includes(USES_PLAN)) {
-        await this.write({ client, account, asks: true, unsure: this.saved.unsure })
+        try {
+          await this.write({ client, account, asks: true, unsure: this.saved.unsure })
+        } catch (error) {
+          this.say(`can't save that a ChatGPT login may not use the plan: ${error}`)
+          return { problem: SAYS.unsaved }
+        }
         return { problem: SAYS.noPlan }
       }
       const hint = shorten(email)
@@ -485,20 +549,25 @@ class Login {
   }
 
   /** Whose login this is. */
-  private verify = async (token: string, client: string, nonce: string) => {
+  private verify = async (token: string | undefined, client: string, nonce: string) => {
+    if (!token) throw new Unverified("no id_token")
     this.hide(token)
     const keys = await ask(KEYS)
-    if (!keys.ok) throw new Unreachable(`OpenAI's keys: ${keys.status}`)
-    const { payload } = await jwtVerify(token, createLocalJWKSet((await keys.json()) as JSONWebKeySet), {
+      .then((answer) => (answer.ok ? answer.json() : undefined))
+      .catch(() => undefined)
+    if (!Array.isArray(keys?.keys)) throw new Unverified("OpenAI's keys didn't arrive")
+    const { payload } = await jwtVerify(token, createLocalJWKSet(keys as JSONWebKeySet), {
       algorithms: ["RS256"],
       issuer: ISSUER,
       audience: client,
       clockTolerance: 5,
       requiredClaims: ["sub", "exp", "iat", "nonce"],
+    }).catch((error) => {
+      throw new Unverified(reasonOf(error))
     })
-    if (payload.nonce !== nonce) throw new Error("the ID token is for another sign-in")
-    if (payload.azp !== undefined && payload.azp !== client) throw new Error("the ID token is for another client")
-    if (!payload.sub) throw new Error("the ID token doesn't say for whom it is")
+    if (payload.nonce !== nonce) throw new Unverified("nonce")
+    if (payload.azp !== undefined && payload.azp !== client) throw new Unverified("client")
+    if (!payload.sub) throw new Unverified("no account")
     return { sub: payload.sub, email: payload.email }
   }
 
@@ -544,11 +613,11 @@ class Login {
       refresh_token: old.refresh,
       resource: API,
     })
-    const body = await read(answer)
+    const body = (await read(answer)) ?? {}
     if (!answer.ok) {
-      const code = codeOf(body)
-      if (!OVER.has(code)) throw new Unreachable(`OpenAI didn't renew the login: ${answer.status} ${code}`)
-      this.say(`OpenAI ended the ChatGPT login: ${code}`)
+      const error = errorOf(body)
+      if (!error || !OVER.has(error)) throw new Unreachable(`OpenAI didn't renew the login: ${answer.status}${inBrackets(error)}`)
+      this.say(`OpenAI ended the ChatGPT login: ${error}`)
       const { tokens: _, ...rest } = this.saved
       this.saved = rest
       await this.write(rest).catch(this.keepUnsaved)

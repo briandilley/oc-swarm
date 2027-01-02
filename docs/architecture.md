@@ -561,7 +561,9 @@ flowchart LR
    passes it to the daemon, which gets the login for it. If the browser is on another device,
    Riley copies the address from there and pastes it into OpenCode. On the web page, that is the only
    way, because no program waits there. `plugin/src/pasted.ts` finds the address in what Riley pasted, or says what is wrong
-   with it. OpenCode, the page and the daemon all use it. Only an address with all its parts uses up the attempt.
+   with it. OpenCode, the page and the daemon all use it. Only an address with all its parts uses up the attempt, and only if
+   it names OpenAI as its sender or nobody. If OpenAI gives no login, the daemon says why, with at most OpenAI's short code, or the
+   status of its answer. Nothing else of that answer is shown or written down.
 4. The daemon saves the login in a file for that account, and tells the server only its models
    and how it is. The account then appears next to the AI connections.
 5. A prompt goes to the daemon as with any AI connection. Our plugin takes each request from

@@ -68,6 +68,12 @@ export class OpenAI {
   keepsRefresh = false
   /** Whether this repeats secrets when it refuses something. */
   repeats = false
+  /** Answers each code with this instead of a login: `{ status, answer }`. */
+  refuses
+  /** What is different in the answer with a login. Without a value, it's missing. */
+  lacks = {}
+  /** That answer ends before it is whole. */
+  breaksOff = false
   /** Accounts that have reached a limit, by `sub`. "late" says so after beginning to answer. */
   limits = new Map()
   /** Goes on with each prompt that starts with "wait", by whose it is. */
@@ -147,7 +153,7 @@ export class OpenAI {
    * What a person does in their browser: signs in and agrees. Returns the address that OpenAI
    * then sends the browser to. An account is `{ sub, email }`.
    */
-  signIn(address, account, { scope = SCOPE, declines = false } = {}) {
+  signIn(address, account, { scope = SCOPE, declines = false, error = declines ? "access_denied" : undefined } = {}) {
     const url = new URL(address)
     const asked = Object.fromEntries(url.searchParams)
     const { client_id, redirect_uri, state, ext_agent_host_id: host } = asked
@@ -162,9 +168,12 @@ export class OpenAI {
     if (!/^urn:uuid:[0-9a-f-]{36}$/.test(host)) wrong(host)
     if (isNew !== "agent_name_hint" in asked) wrong("its name")
     const back = new URL(redirect_uri)
-    back.searchParams.set("state", state)
-    if (declines) {
-      back.searchParams.set("error", "access_denied")
+    if (error) {
+      back.searchParams.set("error", error)
+      // Whatever it says, nobody may see it.
+      back.searchParams.set("error_description", `It says ${SECRET}`)
+      back.searchParams.set("state", state)
+      back.searchParams.set("iss", ISSUER)
       return back.href
     }
     let client = client_id
@@ -177,6 +186,9 @@ export class OpenAI {
     this.codes.set(code, { client, account, scope, asked })
     back.searchParams.set("code", code)
     back.searchParams.set("scope", scope)
+    // In this order, as the real one sent it on 2027-01-01. Its guide doesn't have `iss`.
+    back.searchParams.set("state", state)
+    back.searchParams.set("iss", ISSUER)
     if (isNew) back.searchParams.set("client_id", client)
     return back.href
   }
@@ -312,20 +324,22 @@ export class OpenAI {
       old.over = true
       return json(response, 200, this.issue(old))
     }
+    if (this.refuses) return json(response, this.refuses.status ?? 400, this.refuses.answer)
     const { client, account, scope, asked } = this.codes.get(form.code) ?? {}
     this.codes.delete(form.code)
     const challenge = createHash("sha256").update(form.code_verifier ?? "").digest("base64url")
     if (!client || client !== form.client_id || challenge !== asked.code_challenge) return refuse("invalid_grant")
     if (form.redirect_uri !== asked.redirect_uri) return refuse("invalid_grant")
     const token = new SignJWT({ nonce: asked.nonce, email: account.email, name: "Riley", secret: SECRET, ...this.claims })
-      .setProtectedHeader({ alg: "RS256", kid: "one" })
-      .setIssuer(ISSUER)
+      .setProtectedHeader({ alg: "RS256", kid: this.claims.kid ?? "one" })
+      .setIssuer(this.claims.iss ?? ISSUER)
       .setAudience(this.claims.aud ?? client)
       .setSubject(this.claims.sub ?? account.sub)
       .setIssuedAt()
-      .setExpirationTime("1h")
+      .setExpirationTime(this.claims.exp ?? "1h")
     const id_token = await token.sign(this.claims.forged ? this.wrongKey : this.key)
-    json(response, 200, { ...this.issue({ client, account, scope }), id_token })
+    const answer = JSON.stringify({ ...this.issue({ client, account, scope }), id_token, ...this.lacks })
+    response.writeHead(200, { "content-type": "application/json" }).end(this.breaksOff ? answer.slice(0, -9) : answer)
   }
 
   issue({ client, account, scope }) {

@@ -96,6 +96,18 @@ the page and come back.
 **No browser on the computer with OpenCode,** for example over SSH? Open the link on any device and sign in there. Then copy the address
 of the last page in the same way, and paste it into OpenCode.
 
+**If it doesn't work,** OpenCode and the web page say why in the same words. What is in brackets there, such as OpenAI's
+short code, helps to find the cause. Name these words if you ask for help, but never send anyone the address.
+
+| It says | What to do |
+| --- | --- |
+| **OpenAI's page ended with an error** | Open OpenAI's page again. Something was wrong there, not in the address that you copied |
+| **OpenAI didn't accept this sign-in (invalid_grant)** | Look at chatgpt.com in the same browser which account it is signed in to, and whether that has Plus or Pro. Then try again, and don't wait long before you paste the address |
+| **OpenAI doesn't know the client in this address** | Copy all of the new address. Its end was probably missing |
+| **OpenAI refused this sign-in** | Try again. If it stays, tell your administrator what is in brackets |
+| **OpenAI has a problem right now** | Wait a moment, and try again |
+| **OpenAI accepted this sign-in, but …** | OpenAI said yes, but its answer had no login, or one that your agent couldn't check. With **expired** or **too early** in brackets, the clock of the computer where your agent runs is probably wrong |
+
 **At a limit,** the session says so and waits. OpenAI doesn't say until when, so send your prompt again
 later. **AI connections** shows your accounts, and lets you rename them and sign out. That stops
 your agents that use the account on that computer, ends the login at OpenAI and deletes it. If OpenAI

@@ -22,6 +22,19 @@ export const MISTAKES = {
   earlier: "This address is from an earlier sign-in. Open OpenAI's page again and copy the new address.",
 }
 
+/**
+ * The short code that OpenAI gives an error, such as `invalid_scope`, in a form to put behind words.
+ * Whatever doesn't look like one stays out, because it could be a secret, or a text that somebody
+ * made up. All secrets that the daemon makes are longer.
+ */
+export const inBrackets = (error: unknown) => (typeof error === "string" && /^[a-z\d_]{1,42}$/.test(error) ? ` (${error})` : "")
+
+/** What an error in the address means. Never has OpenAI's own text from there. */
+export const whyEnded = (error: string) =>
+  error === "access_denied"
+    ? "You didn't allow this in ChatGPT. Open OpenAI's page again if you want to."
+    : `OpenAI's page ended with an error${inBrackets(error)}, so you aren't signed in. Open it again. If it ends like this again, tell the server's administrator.`
+
 export type Pasted = { address: string; problem?: undefined } | { problem: string }
 
 /**
@@ -74,7 +87,10 @@ function readOne(text: string): Pasted {
   const has = (name: string) => !!url.searchParams.get(name)
   if (!url.search && CALLBACK.startsWith(url.pathname)) return { problem: MISTAKES.onlyStart }
   if (url.pathname !== CALLBACK) return { problem: MISTAKES.another }
-  if (!STATE.test(url.searchParams.get("state") ?? "") || !(has("code") || has("error"))) return { problem: MISTAKES.noEnd }
+  const isWhole = STATE.test(url.searchParams.get("state") ?? "")
+  // That matters more than what is missing behind it.
+  if (!isWhole && has("error")) return { problem: whyEnded(url.searchParams.get("error")!) }
+  if (!isWhole || !(has("code") || has("error"))) return { problem: MISTAKES.noEnd }
   return { address: url.href }
 }
 

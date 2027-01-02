@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { MISTAKES, readPasted } from "../src/pasted.ts"
+import { MISTAKES, readPasted, whyEnded } from "../src/pasted.ts"
 
 const STATE = "s".repeat(43)
 const QUERY = `?state=${STATE}&code=ac_123.456&scope=openid+profile&client_id=oaiapp_123`
@@ -36,6 +36,22 @@ test("the address is found however it was copied", () => {
   // The daemon says what this means.
   const declined = `http://127.0.0.1:51234/auth/callback?error=access_denied&state=${STATE}`
   assert.deepEqual(readPasted(declined), { address: declined })
+  // In the form that a real iPhone copied, with values that nobody has.
+  const real =
+    "127.0.0.1:51234/auth/callback?code=ac_Invented-123.456&scope=openid+profile+email+offline_access+resource.invoke+chatgpt.tokens.use.direct" +
+    `&state=${STATE}&iss=https%3A%2F%2Fauth.openai.com&client_id=oaiapp_${"a1B2c".repeat(5)}`
+  assert.deepEqual(readPasted(real, OUR_PAGE), { address: `http://${real}` })
+})
+
+test("an error in the address isn't mistaken for a missing end", () => {
+  const at = (query: string) => readPasted(`http://127.0.0.1:51234/auth/callback?${query}`)
+  const ended = at("error=invalid_scope&error_description=Call+us&sta")
+  assert.deepEqual(ended, { problem: whyEnded("invalid_scope") })
+  assert.match(ended.problem!, /^OpenAI's page ended with an error \(invalid_scope\), so you aren't signed in\. Open it again\./)
+  assert.match(at("error=access_denied").problem!, /^You didn't allow this/)
+  // Only what looks like a code.
+  for (const error of ["Call us", "<b>", "Invalid", "a".repeat(43), "a-b"])
+    assert.match(at(`error=${encodeURIComponent(error)}`).problem!, /^OpenAI's page ended with an error, so/, error)
 })
 
 test("each mistake says what to do", () => {

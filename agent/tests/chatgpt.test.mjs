@@ -136,7 +136,7 @@ const TOKEN = "/api/accounts/oauth/token"
 const REVOKE = "/api/accounts/oauth/revoke"
 
 beforeEach(async () => {
-  Object.assign(openai, { lifetime: 3600, trouble: {}, knowsClients: false, keepsRefresh: false, isOpaque: false, repeats: false, claims: {}, requests: [] })
+  Object.assign(openai, { lifetime: 3600, trouble: {}, knowsClients: false, keepsRefresh: false, isOpaque: false, repeats: false, refuses: undefined, lacks: {}, breaksOff: false, claims: {}, requests: [] })
   for (const all of [openai.sessions, openai.clients, openai.codes]) all.clear()
   daemon = new Daemon()
   await daemon.start()
@@ -238,7 +238,7 @@ test("only the right answer signs in, and only once", async () => {
   assert.deepEqual(openai.requests, [])
 
   // None of that ended it. Some browsers copy it without the start, and notes break it.
-  const { problem } = await daemon.finish(HOME_PLAN, ` ${back.replace("http://", "").replace("&code", "\n &code")}\n`)
+  const { problem } = await daemon.finish(HOME_PLAN, ` ${back.replace("http://", "").replace("&state", "\n &state")}\n`)
   assert.equal(problem, undefined)
   await refused(back, /already signed in/)
   await daemon.plan(HOME_PLAN, signedIn)
@@ -254,7 +254,7 @@ test("only the right answer signs in, and only once", async () => {
 test("an address without its end only fails once", async () => {
   // Its last part is what OpenAI issued to this person. Any other text would look the same here.
   const whole = openai.signIn((await daemon.begin(HOME_PLAN)).address, RILEY)
-  assert.match((await daemon.finish(HOME_PLAN, whole.slice(0, -5))).problem, /didn't accept/)
+  assert.match((await daemon.finish(HOME_PLAN, whole.slice(0, -5))).problem, /\(invalid_grant\).* copy all of it/)
   // Like the first link, or OpenCode would refuse it for a new account.
   const { address } = await daemon.begin(HOME_PLAN)
   assert.equal(new URL(address).searchParams.get("client_id"), "dynamic_agent_client")
@@ -275,13 +275,101 @@ test("nobody is signed in without agreeing", async () => {
   await daemon.plan(HOME_PLAN, signedIn)
 })
 
-test("a login that isn't for this sign-in is refused and ended", async () => {
-  for (const claims of [{ nonce: "another" }, { aud: "another" }, { azp: "another" }, { forged: true }]) {
-    openai.claims = claims
-    assert.match((await daemon.signIn(HOME_PLAN, RILEY)).problem, /didn't accept/, JSON.stringify(claims))
+test("a login that isn't for this sign-in is refused and ended, and the reason is shown", async () => {
+  const now = Math.floor(Date.now() / 1000)
+  const wrong = {
+    nonce: { nonce: "another" },
+    "no nonce": { nonce: undefined },
+    audience: { aud: "another" },
+    client: { azp: "another" },
+    issuer: { iss: "https://another.example" },
+    signature: { forged: true },
+    key: { kid: "another" },
+    expired: { exp: now - 60 },
+    "too early": { nbf: now + 60 },
+  }
+  const refused = async (reason) => {
+    const { problem } = await daemon.signIn(HOME_PLAN, RILEY)
+    assert.ok(problem.startsWith(`OpenAI accepted this sign-in, but nothing was saved, because your agent couldn't check whose it is (${reason}). `), problem)
+    assert.equal(problem.includes("clock"), ["expired", "too early"].includes(reason))
+    await until(() => daemon.log.includes(`couldn't check whose login it is: ${reason}\n`), () => daemon.log)
     assert.deepEqual(openai.open(), [])
   }
+  for (const [reason, claims] of Object.entries(wrong)) {
+    openai.claims = claims
+    await refused(reason)
+  }
+  Object.assign(openai, { claims: {}, lacks: { id_token: undefined } })
+  await refused("no id_token")
+  Object.assign(openai, { lacks: {}, trouble: { "/.well-known/jwks.json": 503 } })
+  await refused("OpenAI's keys didn't arrive")
   assert.deepEqual(daemon.files(), ["host"])
+})
+
+test("each way that OpenAI refuses a sign-in has its own words", async () => {
+  const says = async (words, how) => {
+    const { problem } = await daemon.signIn(HOME_PLAN, RILEY, how)
+    assert.ok(problem.startsWith(words), problem)
+    return problem
+  }
+  const refusals = [
+    [{ answer: { error: "invalid_grant" } }, "OpenAI didn't accept this sign-in (invalid_grant). It doesn't say why. Probably either the account has no ChatGPT Plus or Pro, or too much time passed"],
+    [{ answer: { error: "invalid_client" } }, "OpenAI doesn't know the client in this address (invalid_client). Probably the end of the address was missing."],
+    // Its other form. What it says besides the code stays out.
+    [{ status: 403, answer: { error: { code: "policy_denied", message: SECRET } } }, "OpenAI refused this sign-in (policy_denied). "],
+    [{ answer: { error: "invalid_scope", error_description: SECRET } }, "OpenAI refused this sign-in (invalid_scope). "],
+    [{ status: 403, answer: `<html>${SECRET}</html>` }, "OpenAI refused this sign-in (403). "],
+    [{ answer: { error: `Call us: ${SECRET}` } }, "OpenAI refused this sign-in (400). "],
+    [{ answer: { error: "a".repeat(43) } }, "OpenAI refused this sign-in (400). "],
+    [{ status: 503, answer: {} }, "OpenAI has a problem right now (503). "],
+    [{ status: 429, answer: { error: "slow_down" } }, "OpenAI has a problem right now (slow_down). "],
+  ]
+  for (const [refuses, words] of refusals) {
+    openai.refuses = refuses
+    assert.ok(!(await says(words)).includes(SECRET))
+  }
+  openai.refuses = undefined
+
+  // It was fine, but what came isn't a login.
+  openai.lacks = { refresh_token: undefined }
+  await says("OpenAI accepted this sign-in, but sent no login for your agents (no refresh_token). ")
+  openai.lacks = { access_token: undefined }
+  await says("OpenAI accepted this sign-in, but sent no login for your agents (no access_token). ")
+  Object.assign(openai, { lacks: {}, breaksOff: true })
+  await says("OpenAI accepted this sign-in, but its answer didn't arrive whole. ")
+  openai.breaksOff = false
+  openai.trouble = { [TOKEN]: "away" }
+  await says("OpenAI can't be reached right now.")
+  openai.trouble = {}
+
+  // An error in the address is none of these, and nobody asks for a login then.
+  openai.requests = []
+  await says("OpenAI's page ended with an error (invalid_scope), so you aren't signed in. ", { error: "invalid_scope" })
+  await says("OpenAI's page ended with an error, so you aren't signed in. ", { error: "Call us now" })
+  await says("You didn't allow this in ChatGPT.", { error: "access_denied" })
+  assert.deepEqual(openai.requests, [])
+  assert.deepEqual(daemon.files(), ["host"])
+
+  // None of it gets in the way of the next one.
+  assert.equal((await daemon.signIn(HOME_PLAN, RILEY)).problem, undefined)
+})
+
+test("an address works as Safari copies it, but not from another issuer", async () => {
+  const { address } = await daemon.begin(HOME_PLAN)
+  const back = openai.signIn(address, RILEY).replace("http://", "")
+  // What a real iPhone sent, in this order.
+  assert.match(back, /^127\.0\.0\.1:\d+\/auth\/callback\?code=[^&]+&scope=openid\+[a-z._+]+&state=[\w-]{43}&iss=https%3A%2F%2Fauth\.openai\.com&client_id=oaiapp[\w-]+$/)
+  openai.requests = []
+  for (const other of ["https%3A%2F%2Fauth.openai.com.example", "https%3A%2F%2Fauth.openai.com%2F", ""]) {
+    const { problem } = await daemon.finish(HOME_PLAN, back.replace(/(?<=&iss=)[^&]+/, other))
+    assert.match(problem, /doesn't say that it comes from OpenAI.* Your sign-in is still open\./, other)
+  }
+  assert.deepEqual(openai.requests, [])
+  assert.equal((await daemon.finish(HOME_PLAN, back)).problem, undefined)
+
+  // OpenAI's guide shows it without.
+  const other = openai.signIn((await daemon.begin(WORK_PLAN)).address, RILEY_AT_WORK)
+  assert.equal((await daemon.finish(WORK_PLAN, other.replace(/&iss=[^&]+/, ""))).problem, undefined)
 })
 
 test("each account is renewed by itself", async () => {
@@ -585,34 +673,16 @@ test("two logins that are there already can be compared, but only for sure", asy
   assert.equal(await isFor(HOME_PLAN, whose), null)
 })
 
-test("secrets stay hidden as long as they work", async () => {
-  // Verifiers of sign-ins that are still open. Each is only sent with the answer to its own.
-  const { address } = await daemon.begin(WORK_PLAN)
-  for (let i = 0; i < 60; i++) await daemon.begin(WORK_PLAN)
+test("nothing of what OpenAI says instead of a code is written down", async () => {
   openai.repeats = true
-  assert.match((await daemon.finish(WORK_PLAN, openai.signIn(address, RILEY_AT_WORK))).problem, /didn't accept/)
-  const { form } = openai.requests.at(-1)
-  assert.ok(form.code_verifier)
-  assert.match(daemon.log, /refused a sign-in: 400 I got \[login removed\]/)
-  assert.ok(!daemon.log.includes(form.code_verifier), daemon.log)
-
-  // What renews a login, if OpenAI never replaces it.
-  Object.assign(openai, { repeats: false, keepsRefresh: true, lifetime: 0 })
   await daemon.signIn(HOME_PLAN, RILEY)
-  const { refresh } = daemon.read(HOME_PLAN).tokens
-  const again = async () => {
-    const before = openai.requests.length
-    await daemon.lookAgain(HOME_PLAN)
-    await until(() => openai.requests.slice(before).some(({ form }) => form?.refresh_token === refresh))
-  }
-  for (let i = 1; i <= 60; i++) {
-    await again()
-    // Each time, because forgetting it would only last until the next renewal.
-    openai.repeats = true
-    await again()
-    openai.repeats = false
-    await until(() => daemon.log.split("didn't renew the login: 400 I got [login removed]").length > i, () => daemon.log)
-  }
-  assert.equal(daemon.read(HOME_PLAN).tokens.refresh, refresh)
-  assert.ok(!daemon.log.includes(refresh), daemon.log)
+  await until(() => daemon.log.includes("refused a sign-in: 400\n"), () => daemon.log)
+  assert.ok(!daemon.log.includes("I got"), daemon.log)
+
+  Object.assign(openai, { repeats: false, lifetime: 0 })
+  await daemon.signIn(HOME_PLAN, RILEY)
+  openai.repeats = true
+  await daemon.lookAgain(HOME_PLAN)
+  await until(() => /didn't renew the login: 400\s/.test(daemon.log), () => daemon.log)
+  assert.ok(!daemon.log.includes("I got"), daemon.log)
 })

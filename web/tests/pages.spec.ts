@@ -4069,7 +4069,16 @@ test("Riley uses their own ChatGPT accounts", async () => {
   await name.fill("Again")
   await press(riley, "Continue")
   await expect(toOpenAI).toHaveAttribute("href", /^https:/, { timeout: 60_000 })
-  await swarm.atOpenAi("set", { knowsClients: true })
+  // OpenAI refuses it at first. The page says why, as far as anyone knows, and has a new link.
+  const refused = (await toOpenAI.getAttribute("href"))!
+  await swarm.atOpenAi("set", { refuses: { answer: { error: "invalid_grant" } } })
+  const page = await swarm.atOpenAi("sign-in", { address: refused, account: { sub: "riley-private", email: "riley-private@example.com" } })
+  await paste(page.address.replace("http://", ""))
+  await expect(riley.getByRole("alert").filter({ hasText: "OpenAI didn't accept this sign-in (invalid_grant)." })).toBeVisible()
+  await expect(toOpenAI).not.toHaveAttribute("href", refused)
+  await riley.waitForTimeout(300)
+  await riley.screenshot({ path: "test-results/chatgpt-sign-in-refused.png", fullPage: true })
+  await swarm.atOpenAi("set", { refuses: null, knowsClients: true })
   const again = await swarm.atOpenAi("sign-in", {
     address: await toOpenAI.getAttribute("href"),
     account: { sub: "riley-private", email: "riley-private@example.com" },

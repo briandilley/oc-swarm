@@ -19,6 +19,7 @@ import { OpenAI, SECRET } from "./openai.mjs"
 
 const HOME_PLAN = "11111111-1111-4111-8111-111111111111"
 const WORK_PLAN = "22222222-2222-4222-8222-222222222222"
+const THIRD_PLAN = "44444444-4444-4444-8444-444444444444"
 const RILEY = { sub: "riley-at-home", email: "riley@example.com" }
 const RILEY_AT_WORK = { sub: "riley-at-work", email: "r.jones@example.org" }
 const MODEL = "gpt-6.2-sol"
@@ -182,6 +183,36 @@ test("nothing can leave these tests", async () => {
   await assert.rejects(fetch("https://three.invalid"))
   await new Promise((resolve) => new WebSocket("wss://four.invalid").addEventListener("error", resolve))
   assert.deepEqual(left.splice(0), ["one.invalid", "two.invalid"])
+})
+
+test("secrets stay hidden as long as they work", async () => {
+  const hides = (secret) => assert.equal(chatgpt.redact(`I got ${secret}.`), "I got [login removed].")
+  // Verifiers of sign-ins that are still open. Each is only sent with the answer to its own.
+  await chatgpt.allow([HOME_PLAN, WORK_PLAN, THIRD_PLAN])
+  const { address } = await chatgpt.begin(THIRD_PLAN)
+  for (let i = 0; i < 60; i++) await chatgpt.begin(THIRD_PLAN)
+  openai.refuses = { answer: { error: "invalid_grant" } }
+  const third = { sub: "riley-third", email: "riley@example.net" }
+  assert.match((await chatgpt.finish(THIRD_PLAN, openai.signIn(address, third))).problem, /\(invalid_grant\)/)
+  const { form } = openai.requests.findLast(({ form }) => form?.code_verifier)
+  hides(form.code_verifier)
+
+  // What renews a login, if OpenAI never replaces it.
+  Object.assign(openai, { refuses: undefined, keepsRefresh: true, lifetime: 0 })
+  assert.equal((await chatgpt.finish(THIRD_PLAN, openai.signIn((await chatgpt.begin(THIRD_PLAN)).address, third))).problem, undefined)
+  const [refresh, session] = [...openai.sessions].findLast(([, { account }]) => account.sub === third.sub)
+  for (let i = 1; i <= 60; i++) {
+    const before = session.access
+    await chatgpt.allow([HOME_PLAN, WORK_PLAN])
+    await chatgpt.allow([HOME_PLAN, WORK_PLAN, THIRD_PLAN])
+    await until(() => session.access !== before)
+    // Each time, because forgetting it would only last until the next renewal.
+    hides(refresh)
+  }
+  openai.lifetime = 3600
+  await chatgpt.signOut(THIRD_PLAN)
+  openai.keepsRefresh = false
+  await chatgpt.allow([HOME_PLAN, WORK_PLAN])
 })
 
 test("requests have only what a plan takes", async () => {
