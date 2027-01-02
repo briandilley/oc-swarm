@@ -180,6 +180,8 @@ pub struct Opened {
     session: Shown,
     /// Why the last file that the person sent from their phone isn't here, if it isn't.
     phone_file: Option<String>,
+    /// For closing that.
+    phone_file_id: Option<Uuid>,
     /// If it is one of their bot's. Then others read what they write.
     #[serde(skip_serializing_if = "Option::is_none")]
     bot: Option<About>,
@@ -197,17 +199,25 @@ pub async fn show(
             return Ok(Json(Opened {
                 session: session.ok_or(Problem::NOT_FOUND)?,
                 phone_file: None,
+                phone_file_id: None,
                 bot: Some(owned.about),
             }));
         }
     };
     let session = app.sessions.get(&by, id).await?;
     let session = session.ok_or(Problem::NOT_FOUND)?;
-    let phones = app.phones.as_ref();
-    let phone_file = phones.and_then(|phones| phones.file_not_taken(by.user_id, session.machine()));
+    let note = match &app.phones {
+        Some(phones) => {
+            let machine = session.machine();
+            phones.file_not_taken(by.user_id, id, machine).await?
+        }
+        None => None,
+    };
+    let (phone_file_id, phone_file) = note.map(|note| (note.id, note.why)).unzip();
     Ok(Json(Opened {
         session,
         phone_file,
+        phone_file_id,
         bot: None,
     }))
 }

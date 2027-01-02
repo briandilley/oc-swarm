@@ -16,20 +16,20 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Limited};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use url::{Host, Url};
 use uuid::Uuid;
 
 use super::{
     App, Problem, host, prompt_files,
-    request::{Administrator, Body},
+    request::{Administrator, Body, Ids},
     to_this_computer,
 };
 use crate::{
@@ -75,6 +75,7 @@ pub fn router() -> Router<App> {
         .route("/phones", get(state))
         .route("/phones/code", get(shown).post(offer))
         .route("/phones/code/answer", post(answer))
+        .route("/phones/files/{id}", delete(close_note))
         .route(
             "/phones/notifications",
             get(shown_notifications).patch(turn_notifications),
@@ -293,6 +294,17 @@ async fn answer(
             "The phone doesn't wait any more. Make a new code, and scan it again.",
         ))
     }
+}
+
+/// The person has read why a file from their phone isn't there. It says the same if there is no such
+/// note any more, because they may have closed it in another browser.
+async fn close_note(
+    State(app): State<App>,
+    by: SignedIn,
+    Ids(id): Ids<Uuid>,
+) -> Result<StatusCode, Problem> {
+    phones(&app)?.not_taken.close(by.user_id, id);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Answers phones, and passes everything else on.
@@ -666,6 +678,7 @@ async fn take_file(
     folder: &str,
     request: Request,
 ) -> Result<Response, Refusal> {
+    let began = Instant::now();
     let (path, name) = (upload.path(), visible(upload.name.as_bytes()));
     let taken = prompt_files::take(&app.prompt_files, by, upload.id, upload.name, request).await?;
     let why = match &taken {
@@ -673,9 +686,11 @@ async fn take_file(
         Err(NotTaken::NoRoom(reason)) => Some(*reason),
         _ => None,
     };
-    if why.is_some() || taken.is_ok() {
-        let why = why.map(|why| format!("{name} from your phone wasn't sent. {why}"));
-        phones.note_file(by.user_id, folder, why);
+    if let Some(why) = why {
+        let why = format!("{name} from your phone wasn't sent. {why}");
+        phones.not_taken.refused(by.user_id, folder, why);
+    } else if taken.is_ok() {
+        phones.not_taken.arrived(by.user_id, began);
     }
     match taken {
         Ok(()) => Ok(Json(json!({ "data": { "path": path } })).into_response()),

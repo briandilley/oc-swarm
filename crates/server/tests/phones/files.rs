@@ -227,8 +227,11 @@ async fn a_session_says_why_a_file_from_a_phone_is_missing() {
     let keeper = Keeper::start();
     let (home, phone, new) = with_a_machine(&keeper).await;
     let riley = &home.riley;
-    let added = done(riley.post("/sessions", new).await).await;
-    let session = format!("/sessions/{}", added["id"].as_str().unwrap());
+    let begin = async || {
+        let added = done(riley.post("/sessions", new.clone()).await).await;
+        format!("/sessions/{}", added["id"].as_str().unwrap())
+    };
+    let session = begin().await;
     let shown = async || riley.json(&session).await["phoneFile"].clone();
     let send = async |machine: &str, bytes: usize| {
         let folder = utf8_percent_encode(machine, NON_ALPHANUMERIC);
@@ -246,9 +249,34 @@ async fn a_session_says_why_a_file_from_a_phone_is_missing() {
     let why = shown().await;
     let start = "my [U+202E]clip.mov from your phone wasn't sent. The files of a prompt can have";
     assert!(why.as_str().unwrap().starts_with(start), "{why}");
-    // Until one arrives.
+    // One that began after that has nothing to do with it.
+    let later = riley.json(&begin().await).await;
+    assert!(later["phoneFile"].is_null() && later["phoneFileId"].is_null());
+
+    // The app sends all files of a prompt at once, so this one may belong to the same.
+    assert_eq!(send("Linux containers", 1).await, StatusCode::OK);
+    assert_eq!(shown().await, why);
+    sleep(Duration::from_secs(10)).await;
     assert_eq!(send("Linux containers", 1).await, StatusCode::OK);
     assert_eq!(shown().await, Value::Null);
+
+    // Or until its person has read it. Nobody else can close it, and a page that still shows the one
+    // before doesn't close this.
+    let note = async || {
+        assert_eq!(send("Linux containers", LARGEST + 1).await, too_large);
+        let id = riley.json(&session).await["phoneFileId"].clone();
+        format!("/phones/files/{}", id.as_str().unwrap())
+    };
+    let (before, now) = (note().await, note().await);
+    for (by, path) in [(riley, &before), (&home.alex, &now)] {
+        done(by.delete(path).await).await;
+        assert!(!shown().await.is_null(), "{path}");
+    }
+    // Twice, as from two browsers.
+    for _ in 0..2 {
+        done(riley.delete(&now).await).await;
+        assert_eq!(shown().await, Value::Null);
+    }
 }
 
 /// Such as in a tunnel. The app only tries again by itself if it hears that it can.

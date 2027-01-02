@@ -248,6 +248,7 @@ const SERVER: &str = r#"{"name":"Mine","address":"http://192.168.1.9:8000","most
 /// braces is one that both people have, see [`super::Work`]. Only `{me}` is always whoever asks,
 /// because everyone who may add models sees with whom they can share those.
 pub const THEIRS: &[(&str, &str)] = &[
+    ("DELETE /api/phones/files/{note}", ""),
     ("GET /api/delegations/{plan}", ""),
     ("POST /api/delegations/{plan}/approve", APPROVE),
     ("POST /api/delegations/{plan}/end", "{}"),

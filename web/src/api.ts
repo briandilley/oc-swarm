@@ -904,8 +904,10 @@ export type OpenSession = Session & {
   answered: { id: string; answer: Answer }[]
   /** What it means for this one to work without asking, in short. */
   withoutAskingMeans: string
-  /** Why the last file from the person's phone isn't here, if it was for a session on this machine. */
+  /** Why the last file from the person's phone isn't here, if it was for this machine and came after the session began. */
   phoneFile: string | null
+  /** For closing that. */
+  phoneFileId: string | null
   /** Set if it belongs to a bot of the person. Then others read what they write there. */
   bot?: OfBot
 }

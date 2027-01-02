@@ -97,9 +97,13 @@ with [Add files](sessions.md#files) on the web page, and with the same limits: u
 **If the app says "Server doesn't support files",** it once talked to an older version of the server and remembers that. Close
 the app completely and open it again. You don't need to add your phone again.
 
-**If it says "Couldn't upload",** open a session on the same machine on the web page. Until another file from
-your phone arrives, it says so there if the file was too large, 400 MB of your files wait already, or the server's disk is nearly full. If it
-says nothing, attach the file again. The app has the same words for everything.
+**If it says "Couldn't upload",** open the session on the web page. A note there says so if the file was too large, 400 MB of your
+files wait already, or the server's disk is nearly full. If there is none, attach the file again. The app has the same words for everything.
+
+- **Every session that you already had on that machine shows the note,** because the app doesn't say for which one the file was. A
+  session that began after that doesn't show it. So if the file was for a new session, open an older one on the same machine.
+- **It goes away** when you close it, after 20 minutes, or when another file from your phone arrives that you sent at least 10 seconds
+  later. Sending the prompt without the file leaves it there.
 
 ## Notifications
 

@@ -79,8 +79,13 @@ a machine that is offline. Its files stay for the day, and count for the 400 MB 
 
 The app has one text for everything that can go wrong with a file. So the page of a session says it if the last one
 was too large, or if there was no room for it. The app doesn't tell for which session a file is, only on which
-machine. The line is in all of the person's sessions there, for an hour or until a file from the phone arrives. The
-server only remembers it in memory.
+machine. So the note is in all of the person's sessions there that began before it. A later one has nothing to do with
+it, except that the app sends the files of a new session before that exists. Then only older sessions say it.
+
+The note goes once its person closes it, after 20 minutes, or when another file arrives. That one must have begun at
+least 10 seconds later, because the app sends all files of a prompt at once, and a small one would take the note away
+before anyone read it. A prompt leaves it there, because people often send it without the file and then look for the
+reason. The server only remembers it in memory.
 
 ## Who an OpenCode belongs to
 

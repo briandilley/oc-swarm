@@ -2437,14 +2437,29 @@ test("Riley adds files to prompts", async () => {
 
   // The app on a phone only says that it couldn't upload something.
   const why = "clip.mov from your phone wasn't sent. The files of a prompt can have up to 200 MB together."
+  let closed = false
   const isSession = /\/api\/sessions\/[0-9a-f-]{36}$/
   await riley.route(isSession, async (route) => {
     const response = await route.fetch()
-    await route.fulfill({ json: { ...(await response.json()), phoneFile: why } })
+    await route.fulfill({ json: { ...(await response.json()), ...(closed ? {} : { phoneFile: why, phoneFileId: "the-note" }) } })
+  })
+  await riley.route("**/api/phones/files/the-note", async (route) => {
+    expect(route.request().method()).toBe("DELETE")
+    closed = true
+    await route.fulfill({ status: 204 })
   })
   await riley.reload()
-  await expect(talk.getByRole("status").filter({ hasText: why })).toBeVisible()
-  await riley.screenshot({ path: "test-results/session-file-from-phone.png" })
+  const note = talk.getByRole("status").filter({ hasText: why })
+  const close = note.getByRole("button", { name: "Close" })
+  for (const [name, width, height] of [["phone", 390, 844], ["wide", 1280, 720]] as const) {
+    await riley.setViewportSize({ width, height })
+    await close.scrollIntoViewIfNeeded()
+    await expect(note).toBeInViewport({ ratio: 1 })
+    await riley.waitForTimeout(300)
+    await riley.screenshot({ path: `test-results/session-file-from-phone-${name}.png` })
+  }
+  await close.click()
+  await expect(note).toBeHidden()
   await riley.unrouteAll({ behavior: "ignoreErrors" })
   await riley.reload()
   await expect(replies).toHaveCount(2)

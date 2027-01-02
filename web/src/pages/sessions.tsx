@@ -717,6 +717,7 @@ function Talk({ session }: { session: OpenSession }) {
   // What it says is older than a turn that just began.
   const background = !working && session.background
   const { bot } = session
+  const closeNote = useChange(() => request("DELETE", `/phones/files/${session.phoneFileId}`))
   return (
     <BesidePreview preview={preview} session={session} isWaiting={questions.length > 0 || session.needsConnection}>
       <Page
@@ -807,7 +808,13 @@ function Talk({ session }: { session: OpenSession }) {
             <Prompt key={id} {...wordsOf(prompt)} files={files} note="Not delivered yet" />
           ))}
           {session.phoneFile && (
-            <Alert color="yellow" role="status">
+            <Alert
+              color="yellow"
+              role="status"
+              withCloseButton
+              closeButtonLabel="Close"
+              onClose={() => closeNote.mutate()}
+            >
               <Text size="sm" style={{ overflowWrap: "anywhere" }}>
                 {session.phoneFile}
               </Text>

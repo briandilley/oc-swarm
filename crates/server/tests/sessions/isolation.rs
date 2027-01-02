@@ -29,11 +29,12 @@ use super::{
     shared::Laptop,
     support::{
         TestDatabase,
-        browser::{add, invite, set_up_with, sign_in_device},
+        browser::{add, invite, set_up_with, sign_in_device, zeros},
         commands::Running,
         github::{self as git_hub, GitHub},
         home::only,
         models::{Kind, ModelServer},
+        phone::Phone,
         terminals::{self, Page},
     },
     *,
@@ -138,6 +139,7 @@ struct Work {
     ids: Ids,
     sandbox: String,
     terminal: Page,
+    phone: Phone,
     /// Asks for more work, as OpenCode does all the time. Otherwise its calls would be lost.
     _asking: JoinSet<()>,
 }
@@ -467,6 +469,7 @@ impl Work {
         let of_phone = sign_ins.as_array().unwrap().iter();
         let mut of_phone = of_phone.filter(|one| one.to_string().contains(" phone"));
         ids.insert("sign_in", text(&of_phone.next().unwrap()["id"]));
+        let phone = Phone::added(&home.server, by).await;
         let code = json!({ "onThisPhone": false });
         let code = done(by.post("/phones/code", code).await).await;
         ids.insert("code", text(&code["id"]));
@@ -519,12 +522,14 @@ impl Work {
             ids,
             sandbox,
             terminal: page,
+            phone,
             _asking: asking,
         };
         let session = work.calls_laptop(place).await;
         let given = work.gives_result(place, &session).await;
         assert_eq!(given, StatusCode::NO_CONTENT);
         work.leaves_command(place).await;
+        work.is_refused_a_file().await;
         work
     }
 
@@ -677,6 +682,21 @@ impl Work {
         let has_title = |session: &Value| session["title"] != "";
         self.browser.wait_for(session, has_title).await;
         status
+    }
+
+    /// Has their phone send a file that is too large, so their sessions show a note about that.
+    async fn is_refused_a_file(&mut self) {
+        let file = format!("/tmp/uploads/{}/{}.mov", Uuid::new_v4(), self.word);
+        let folder = "location%5Bdirectory%5D=%2Fpeople%2Fx%2FLinux%20containers";
+        let route = format!("/api/experimental/fs/write?{folder}&path={file}");
+        let bytes = (200 << 20) + 1;
+        let request = self.phone.request(reqwest::Method::POST, &route);
+        let request = request.header("content-length", bytes).body(zeros(bytes));
+        let answer = request.send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let session = format!("/sessions/{}", self.ids["session"]);
+        let note = self.browser.json(&session).await["phoneFileId"].clone();
+        self.ids.insert("note", note.as_str().unwrap().to_owned());
     }
 
     /// Opens a new page with their terminal.
@@ -951,6 +971,7 @@ async fn still_works(work: &mut Work) {
     assert_eq!(done(attempt).await["state"], "started");
     let session = by.json(&format!("/sessions/{}", work.ids["session"])).await;
     assert_eq!(session["state"], "asking", "{session}");
+    assert_eq!(session["phoneFileId"], work.ids["note"], "{session}");
     let plan = by.json(&format!("/delegations/{}", work.ids["plan"])).await;
     let waits = plan["approvedAt"].is_null() && plan["endedAt"].is_null();
     assert!(waits && plan["version"] == 1, "{plan}");
@@ -1088,6 +1109,8 @@ const HELD: &str = "SELECT 1 FROM sandboxes WHERE owner_id = <owner> FOR UPDATE;
 
 /// These say the same about the person's own, so only what they do afterwards tells.
 const ALIKE: &[&str] = &[
+    // It may be closed in another browser already. `phones/files.rs` closes one.
+    "DELETE /api/phones/files/{note}",
     // The page of a bot does these for all of its sessions, or its thread has them.
     "DELETE /api/sessions/{botsession}",
     "GET /api/sessions/{botsession}/told",
@@ -1244,6 +1267,8 @@ async fn nobody_reaches_anything_with_someone_elses_ids() {
     // Alex with Riley's. Administrators manage everyone's model servers, see ADR 0039.
     let others = |route: &str| !route.contains("/sharing") && !route.contains("/model-servers");
     two.riley.downloads().await;
+    // It goes by itself after a while.
+    two.riley.is_refused_a_file().await;
     let before = kept(place, &two.riley).await;
     wrong.extend(try_all(place, &two.alex, &two.riley, others).await);
     let after = kept(place, &two.riley).await;
