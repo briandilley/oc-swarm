@@ -66,7 +66,7 @@ impl Waits {
         let why = match self {
             Self::Share => {
                 "You already run as many sandboxes on this machine as you may. Your prompt starts \
-                 by itself once you stop one of them."
+                 by itself once there is a place."
             }
             Self::Room => {
                 "This machine is full right now. Your prompt starts by itself once there is room."
@@ -123,6 +123,7 @@ pub struct Line {
 pub struct Waiting {
     session: Uuid,
     owner: Uuid,
+    machine: Uuid,
     sandbox: Uuid,
     /// What its owner reads now.
     before: Waits,
@@ -227,6 +228,7 @@ impl Line {
             line.waiting.push(Waiting {
                 session: row.id,
                 owner: row.owner_id,
+                machine: row.machine_id,
                 sandbox: row.sandbox_id,
                 before: row.waits_for,
                 waits,
@@ -246,6 +248,17 @@ impl Line {
                 reason: waits.explain(),
             }),
         })
+    }
+
+    /// Sessions that only wait because of their owner's share, each with its owner and its machine.
+    pub fn short_of_share(&self) -> impl Iterator<Item = (Uuid, Uuid, Uuid)> {
+        let all = self.waiting.iter();
+        all.filter(|one| one.waits == Some(Waits::Share))
+            .map(|one| (one.session, one.owner, one.machine))
+    }
+
+    pub fn is_short_of_share(&self, session: Uuid) -> bool {
+        self.short_of_share().any(|(one, ..)| one == session)
     }
 
     pub fn why_no_more(&self, machine: &Machine, person: Uuid) -> Option<String> {

@@ -197,6 +197,7 @@ fn example() -> Facts {
         memory_mb: 4096,
         folder: "/workspace/0a1b2c3d".into(),
         personal: true,
+        sleeps: true,
         internet: true,
         inside: Inside::example(kind),
     }
@@ -369,6 +370,7 @@ impl AgentTexts {
             workspace: String,
             folder: Option<String>,
             personal: bool,
+            sleeps: bool,
             has: Option<NetworkKind>,
             #[sqlx(flatten)]
             network: NetworkSettings,
@@ -378,6 +380,7 @@ impl AgentTexts {
         let inside = self.look(new).await;
         let row: Option<Row> = sqlx::query_as(
             "SELECT machine_name, b.backend, b.cpu_millis, b.memory_mb, workspace, folder, personal,
+                 personal OR b.owner_id IN (SELECT id FROM users WHERE bot) AS sleeps,
                  b.network AS has, m.network, public_internet, destinations, backends,
                  coalesce(m.agent_text, i.agent_text) AS text
              FROM sessions s JOIN sandboxes b ON b.id = sandbox_id
@@ -401,6 +404,7 @@ impl AgentTexts {
                 None => row.workspace,
             },
             personal: row.personal,
+            sleeps: row.sleeps,
             internet: reaches_internet(row.has, &row.network),
             inside,
         };

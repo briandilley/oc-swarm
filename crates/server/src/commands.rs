@@ -119,6 +119,13 @@ impl Sandboxes {
         let Some(machine) = machine else {
             return Ok(Denied::unavailable("You can't use this machine any more."));
         };
+        if sandbox.is_asleep()
+            && let Some(why) = &sandbox.slept_because
+        {
+            return Ok(Err(Denied::Unavailable(format!(
+                "This sandbox isn't running. {why} That ended what ran in it."
+            ))));
+        }
         if sandbox.is_asleep() {
             return Ok(Denied::unavailable(
                 "This sandbox went to sleep, because nobody used it for a while. That ended what \

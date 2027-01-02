@@ -1,5 +1,6 @@
 //! What a session looks like to its owner, from what the database and its host say.
 
+use sqlx::types::Json;
 use swarm_protocol::WORKSPACE;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -11,6 +12,7 @@ use crate::{
     hosts::Hosts,
     line::Waits,
     plans::Usable,
+    room::{self, InTheWay, in_the_way, session_called},
     sleep::{explain_ended, these_ended},
     stops::{Because, StoppedBy},
     without_asking::{self, TURNED_OFF},
@@ -74,7 +76,7 @@ pub struct Session {
     /// Missing if its sandbox doesn't sleep, or while it is offline.
     sandbox_state: Option<Sleep>,
     /// The same for its owner, unless something else says more.
-    sandbox_note: Option<&'static str>,
+    sandbox_note: Option<String>,
     /// What ended with its sandbox or its agent daemon since the last prompt, in words.
     ended_programs: Option<String>,
     /// For how many hours its agent had worked when its owner heard of that last. Only while it goes on.
@@ -179,6 +181,8 @@ pub struct Row {
     behind: bool,
     waits_since: Option<OffsetDateTime>,
     waits_for: Option<Waits>,
+    /// Which sandboxes have the place that it waits for. Only if that is its owner's share.
+    in_the_way: Option<Json<Vec<InTheWay>>>,
     /// After a restore, nobody knows yet whether the agent has read its prompt.
     unheard: bool,
     /// Its agent daemon changes to another program, or waits for the person's other agents to do so.
@@ -194,6 +198,8 @@ pub struct Row {
     pub sandbox_wanted: Option<String>,
     pub sandbox_reported: Option<String>,
     pub asleep: bool,
+    /// The title of the session that needed the place of its sandbox, if that sleeps because of it.
+    room_for: Option<String>,
     ended_programs: Option<Vec<String>>,
     sandbox_problem: Option<String>,
     earlier_setup: Option<bool>,
@@ -224,7 +230,10 @@ const EARLIER_TOOLS: &str = "Your sandbox has the tools from before a change to 
 const UPDATING: &str = "OpenCode is being updated on this machine, so your prompt waits. It starts by \
     itself, in 10 minutes at the latest.";
 
-pub const SESSION: &str = "SELECT s.*, a.host_id,
+pub const SESSION: &str = concat!(
+    "SELECT s.*, a.host_id, ",
+    in_the_way!(),
+    " AS in_the_way,
         EXISTS (SELECT 1 FROM runners r
             WHERE r.machine_id = s.machine_id AND r.user_id = s.owner_id) AS usable,
         -- One without a machine never goes on.
@@ -254,6 +263,8 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         a.reported AS agent_reported, a.problem AS agent_problem, b.wanted AS sandbox_wanted,
         b.reported AS sandbox_reported, b.problem AS sandbox_problem, b.earlier_setup,
         asleep_since IS NOT NULL AS asleep, ended_programs, workspace,
+        CASE WHEN asleep_since IS NOT NULL AND slept_for IS NOT NULL
+            THEN coalesce((SELECT title FROM sessions r WHERE r.id = slept_for), '') END AS room_for,
         -- In one of a bot, its owner's choice counts.
         (SELECT w.told / 3600 FROM session_work w JOIN users u ON u.id =
                 coalesce((SELECT b.owner_id FROM bots b WHERE b.id = s.owner_id), s.owner_id)
@@ -273,7 +284,8 @@ pub const SESSION: &str = "SELECT s.*, a.host_id,
         -- What counts is whether the next prompt can use it.
         LEFT JOIN ai_connections p ON p.id = coalesce(n.ai_connection_id, s.ai_connection_id)
             AND p.provider IN ('claude-plan', 'chatgpt-plan')
-        LEFT JOIN usable_plans u ON u.plan_id = p.id AND u.agent_id = s.agent_id";
+        LEFT JOIN usable_plans u ON u.plan_id = p.id AND u.agent_id = s.agent_id"
+);
 
 impl Session {
     pub fn id(&self) -> Uuid {
@@ -616,20 +628,31 @@ impl Row {
         let sandbox_state = row.sleep().filter(|_| online && ended_because.is_none());
         // What a prompt waits for says more.
         let note = sandbox_state.filter(|_| row.waits_for.is_none());
-        let sandbox_note = note.map(|state| match state {
-            Sleep::FallingAsleep => "Your sandbox is going to sleep. Your next prompt wakes it up.",
-            Sleep::Asleep => {
-                "Your sandbox is asleep. Its files are safe. Your next prompt wakes it up."
+        let room_for = row.room_for.as_deref().map(session_called);
+        let sandbox_note = note.map(|state| match (state, room_for) {
+            (Sleep::FallingAsleep, None) => {
+                "Your sandbox is going to sleep. Your next prompt wakes it up.".into()
             }
-            Sleep::Waking if row.waiting => {
-                "Your sandbox is waking up. Your prompt starts by itself."
+            (Sleep::FallingAsleep, Some(other)) => format!(
+                "Your sandbox is going to sleep because {other} needs its place. Your next prompt \
+                 wakes it up."
+            ),
+            (Sleep::Asleep, None) => {
+                "Your sandbox is asleep. Its files are safe. Your next prompt wakes it up.".into()
             }
-            Sleep::Waking => "Your sandbox is waking up.",
+            (Sleep::Asleep, Some(other)) => format!(
+                "Your sandbox is asleep because {other} needed its place. Its files are safe. Your \
+                 next prompt wakes it up."
+            ),
+            (Sleep::Waking, _) if row.waiting => {
+                "Your sandbox is waking up. Your prompt starts by itself.".into()
+            }
+            (Sleep::Waking, _) => "Your sandbox is waking up.".into(),
         });
         let has_earlier = row.earlier_setup == Some(true)
             && row.sandbox_reported.as_deref() == Some("running")
             && ended_because.is_none();
-        let sandbox_note = sandbox_note.or(has_earlier.then_some(EARLIER_TOOLS));
+        let sandbox_note = sandbox_note.or(has_earlier.then(|| EARLIER_TOOLS.into()));
         let plan_problem = row.plan_problem();
         let has_connection = row.has_connection();
         let needs_connection = !has_connection || row.unusable_plan().is_some() || row.model_gone;
@@ -679,6 +702,7 @@ impl Row {
             // It needs an AI connection first, and `stopped_because` says so.
             _ if row.waits_for.is_some() && !has_connection => None,
             _ if row.unheard && row.waits_for.is_some() => Some(UNHEARD.into()),
+            _ if let Some(Json(all)) = &row.in_the_way => Some(room::explain(all)),
             _ if let Some(waits) = row.waits_for => Some(waits.explain()),
             _ if row.sandbox_wanted.as_deref() == Some("stopped") => Some(
                 if row.waiting {

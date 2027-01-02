@@ -75,6 +75,7 @@ async fn agents_know_where_they_work() {
         "What you install stays for this session only.",
         "**Network:** You only reach approved sites.",
         "You can look at pictures.\n",
+        "a web server, end if another session of the user needs this sandbox's place.",
     ] {
         assert!(told.contains(expected), "{expected}: {told}");
     }
@@ -105,6 +106,13 @@ async fn agents_know_where_they_work() {
     turn(&place, &other, 0).await;
     assert_eq!(place.told(&other).await["told"], "Greet the bears.");
     assert!(!place.last_instructions().contains("penguins"));
+    // Nothing of the standard text gets into it, neither for the agent nor where Alex wrote it.
+    assert!(!place.last_instructions().contains("keep running"));
+    let saved = alex.json(&machine).await;
+    assert_eq!(
+        (&saved["text"], &saved["own"]),
+        (&json!("Greet the bears."), &json!(true))
+    );
 
     // Its agent hears once if the sandbox can reach something else by now, and nothing changes above.
     assert!(!place.last_question().contains(NOW));
@@ -153,6 +161,7 @@ async fn the_text_is_right_without_root_and_in_a_shared_sandbox() {
         "You aren't root here, so install into your home folder. Look first",
         "What you install stays until the user resets the sandbox.",
         "**Network:** You can reach the internet.\n",
+        "a web server, end when the sandbox goes to sleep after a while without work.",
     ] {
         assert!(told.contains(expected), "{expected}: {told}");
     }

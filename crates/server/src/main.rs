@@ -60,6 +60,7 @@ mod redact;
 mod repeated;
 mod repositories;
 mod resets;
+mod room;
 mod sandboxes;
 mod session;
 mod sessions;

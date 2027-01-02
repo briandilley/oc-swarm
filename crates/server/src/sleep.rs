@@ -4,6 +4,8 @@
 //! Agents, their questions and their prompts are in the database already, so this only adds what
 //! people do themselves. See the view `sandbox_uses`. What they type in terminals is only known
 //! in the sandbox, so that is asked last.
+//!
+//! If their owner needs the place, they sleep sooner, see `room.rs`. Separate ones only do then.
 
 use std::{collections::HashMap, convert::Infallible, time::Duration};
 
@@ -20,6 +22,7 @@ use crate::{
     identity::SignedIn,
     line::WAITS_SINCE,
     live::Update,
+    room::{MAKES_ROOM, session_called},
     sandboxes::{Denied, Sandboxes, lock_host_of},
     stops::{Because, stop_in_sandboxes},
     terminals::{Quiet, are_quiet},
@@ -33,20 +36,22 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 const LONGEST_WAKE: Duration = Duration::from_secs(45);
 const CHECK_EVERY: Duration = Duration::from_millis(300);
 
-/// Sandboxes that nobody used for long enough, as `b`. What only goes through opened ports counts
+/// Sandboxes that run, as `b`, with what [`UNUSED`] and [`KEPT`] need.
+pub const RUNS: &str = "FROM sandboxes b JOIN sandbox_uses u ON u.id = b.id
+        JOIN machines m ON m.id = b.machine_id JOIN hosts h ON h.id = m.host_id
+    WHERE b.wanted = 'running' AND b.reported = 'running'";
+
+/// Those that nobody used for long enough. What only goes through opened ports counts
 /// for as long as people can keep one running. A bot only has shared ones, one for each
 /// thread, and nobody could stop those by hand.
-const UNUSED: &str = "FROM sandboxes b JOIN sandbox_uses u ON u.id = b.id
-        JOIN machines m ON m.id = b.machine_id JOIN hosts h ON h.id = m.host_id
-    WHERE (b.personal OR b.owner_id IN (SELECT id FROM users WHERE bot))
-        AND b.wanted = 'running' AND b.reported = 'running'
+const UNUSED: &str = "(b.personal OR b.owner_id IN (SELECT id FROM users WHERE bot))
         AND greatest(u.last_used_at, least(coalesce(b.previewed_at, u.last_used_at),
                 u.last_used_at + make_interval(hours => h.most_awake_hours)))
             < now() - make_interval(mins => h.idle_minutes)";
 
 /// Why one of them still has to stay awake, or null. Also a prompt that its agent never got,
 /// because that would wait for the next one. Without an AI connection, it can't use the sandbox.
-const KEPT: &str = "CASE
+pub const KEPT: &str = "CASE
         WHEN b.awake_until > now() THEN 'its owner keeps it running'
         WHEN EXISTS (SELECT 1 FROM session_prompts p JOIN sessions s ON s.id = p.session_id
             WHERE s.sandbox_id = b.id AND NOT p.sent AND (s.ai_connection_id IS NOT NULL
@@ -179,8 +184,8 @@ impl Sandboxes {
     ) -> sqlx::Result<Result<(), Denied>> {
         let mut change = self.pool.begin().await?;
         lock_host_of(&mut change, by, id).await?;
-        let found: Option<(bool, bool, i32)> = sqlx::query_as(
-            "SELECT personal, wanted = 'running', most_awake_hours
+        let found: Option<(bool, i32)> = sqlx::query_as(
+            "SELECT wanted = 'running', most_awake_hours
              FROM sandboxes s JOIN machines m ON m.id = machine_id JOIN hosts h ON h.id = host_id
              WHERE s.id = $1 AND owner_id = $2 AND wanted <> 'deleted' FOR NO KEY UPDATE OF s",
         )
@@ -188,14 +193,9 @@ impl Sandboxes {
         .bind(by.user_id)
         .fetch_optional(&mut *change)
         .await?;
-        let Some((personal, runs, most)) = found else {
+        let Some((runs, most)) = found else {
             return Ok(Err(Denied::Missing));
         };
-        if !personal {
-            return Ok(Denied::unavailable(
-                "This sandbox never goes to sleep. It runs until you stop it.",
-            ));
-        }
         if !runs {
             return Ok(Denied::unavailable("This sandbox isn't running."));
         }
@@ -236,7 +236,7 @@ impl Sandboxes {
             return Ok(());
         }
         let query = format!(
-            "SELECT b.id, b.owner_id, h.idle_minutes, {KEPT} AS kept {UNUSED} AND h.id = $1"
+            "SELECT b.id, b.owner_id, h.idle_minutes, {KEPT} AS kept {RUNS} AND {UNUSED} AND h.id = $1"
         );
         let unused: Vec<Unused> = sqlx::query_as(sqlx::AssertSqlSafe(query))
             .bind(host)
@@ -282,58 +282,93 @@ impl Sandboxes {
         programs: Option<Vec<String>>,
     ) -> sqlx::Result<bool> {
         let mut change = self.pool.begin().await?;
-        // Prompts and access need this one, people the second and agents the last. Whoever came
-        // first is seen below, and everyone else finds it asleep.
-        lock_host(&mut change, host).await?;
-        for query in [
-            "SELECT 1 FROM sandboxes WHERE id = $1 FOR NO KEY UPDATE",
-            "SELECT 1 FROM sessions WHERE sandbox_id = $1 ORDER BY id FOR UPDATE",
-        ] {
-            sqlx::query(query).bind(id).execute(&mut *change).await?;
+        lock_for_sleep(&mut change, host, &[id], None).await?;
+        let asleep = put_to_sleep(&mut change, id, programs, None).await?;
+        if asleep {
+            change.commit().await?;
         }
-        let query = format!(
-            "UPDATE sandboxes SET wanted = 'stopped', stopped_because = NULL, reported = NULL,
-                 problem = '', asleep_since = now(), awake_until = NULL, ended_programs = $2
-             WHERE id IN (SELECT b.id {UNUSED} AND b.id = $1 AND {KEPT} IS NULL)"
-        );
-        let asleep = sqlx::query(sqlx::AssertSqlSafe(query))
-            .bind(id)
-            .bind(programs)
-            .execute(&mut *change)
-            .await?;
-        if asleep.rows_affected() == 0 {
-            return Ok(false);
-        }
-        // Prompts that are still here have no AI connection. Once their owner chose another one, the
-        // line wakes the sandbox for them. The day that they may wait has begun already, and after
-        // it the line takes them back.
-        let wait = format!(
-            "UPDATE sessions s SET waits_since = {WAITS_SINCE},
-                 waits_for = coalesce(waits_for, 'room')
-             WHERE sandbox_id = $1 AND NOT lost AND clone IS DISTINCT FROM 'failed'
-                 AND EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND NOT sent)"
-        );
-        sqlx::query(sqlx::AssertSqlSafe(wait))
-            .bind(id)
-            .execute(&mut *change)
-            .await?;
-        // Only an agent that is silent for too long, or whose question is too old, can still be at
-        // work.
-        stop_in_sandboxes(&mut change, &[id], Because::Silent).await?;
-        sqlx::query(
-            "UPDATE sessions s SET stopped_because = $2
-             WHERE sandbox_id = $1 AND stopped_because = $3
-                 AND EXISTS (SELECT 1 FROM session_questions q
-                     WHERE q.session_id = s.id AND q.answer IS NULL)",
-        )
-        .bind(id)
-        .bind(Because::Unanswered)
-        .bind(Because::Silent)
+        Ok(asleep)
+    }
+}
+
+/// Prompts and access need the host, people the sandboxes and agents the sessions. Whoever came first is seen
+/// after this, and everyone else finds them asleep. Also locks the session that they make room for.
+pub async fn lock_for_sleep(
+    change: &mut PgConnection,
+    host: Uuid,
+    sandboxes: &[Uuid],
+    room_for: Option<Uuid>,
+) -> sqlx::Result<()> {
+    lock_host(&mut *change, host).await?;
+    sqlx::query("SELECT 1 FROM sandboxes WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE")
+        .bind(sandboxes)
         .execute(&mut *change)
         .await?;
-        change.commit().await?;
-        Ok(true)
+    sqlx::query(
+        "SELECT 1 FROM sessions WHERE sandbox_id = ANY($1) OR id = $2 ORDER BY id FOR UPDATE",
+    )
+    .bind(sandboxes)
+    .bind(room_for)
+    .execute(&mut *change)
+    .await?;
+    Ok(())
+}
+
+/// Returns whether nobody uses it, after [`lock_for_sleep`]. Two minutes are enough for that if a session waits for
+/// its place.
+pub async fn put_to_sleep(
+    change: &mut PgConnection,
+    id: Uuid,
+    programs: Option<Vec<String>>,
+    room_for: Option<Uuid>,
+) -> sqlx::Result<bool> {
+    let unused = match room_for {
+        Some(_) => MAKES_ROOM,
+        None => UNUSED,
+    };
+    let query = format!(
+        "UPDATE sandboxes SET wanted = 'stopped', stopped_because = NULL, reported = NULL,
+             problem = '', asleep_since = now(), awake_until = NULL, ended_programs = $2,
+             slept_for = $3
+         WHERE id IN (SELECT b.id {RUNS} AND {unused} AND b.id = $1 AND {KEPT} IS NULL)"
+    );
+    let asleep = sqlx::query(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .bind(programs)
+        .bind(room_for)
+        .execute(&mut *change)
+        .await?;
+    if asleep.rows_affected() == 0 {
+        return Ok(false);
     }
+    // Prompts that are still here have no AI connection. Once their owner chose another one, the
+    // line wakes the sandbox for them. The day that they may wait has begun already, and after
+    // it the line takes them back.
+    let wait = format!(
+        "UPDATE sessions s SET waits_since = {WAITS_SINCE},
+             waits_for = coalesce(waits_for, 'room')
+         WHERE sandbox_id = $1 AND NOT lost AND clone IS DISTINCT FROM 'failed'
+             AND EXISTS (SELECT 1 FROM session_prompts p WHERE p.session_id = s.id AND NOT sent)"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(wait))
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
+    // Only an agent that is silent for too long, or whose question is too old, can still be at
+    // work.
+    stop_in_sandboxes(&mut *change, &[id], Because::Silent).await?;
+    sqlx::query(
+        "UPDATE sessions s SET stopped_because = $2
+         WHERE sandbox_id = $1 AND stopped_because = $3
+             AND EXISTS (SELECT 1 FROM session_questions q
+                 WHERE q.session_id = s.id AND q.answer IS NULL)",
+    )
+    .bind(id)
+    .bind(Because::Unanswered)
+    .bind(Because::Silent)
+    .execute(&mut *change)
+    .await?;
+    Ok(true)
 }
 
 /// For the owner of programs that ended without a word from anyone.
@@ -351,20 +386,29 @@ pub fn explain_ended(programs: Option<&[String]>) -> Option<String> {
     }
 }
 
+/// For the owner of a sandbox that made room for another of their sessions, with the title of that.
+pub fn explain_room(title: &str) -> String {
+    format!(
+        "It went to sleep because {} needed its place.",
+        session_called(title)
+    )
+}
+
 /// Has a session say in its conversation that its sandbox slept and what ended there, if a prompt has to
 /// wake that up. Whoever only asks later may find it running, and nobody knows any more what ended. Once
 /// for each sleep, however many prompts come. The session has to be locked, and the sandbox too, so that
 /// its host can't say in between that it runs.
 pub async fn tell_waking(change: &mut PgConnection, session: Uuid) -> sqlx::Result<Option<Update>> {
-    let asleep: Option<(OffsetDateTime, Option<Vec<String>>)> = sqlx::query_as(
-        "SELECT asleep_since, ended_programs
+    let asleep: Option<(OffsetDateTime, Option<Vec<String>>, Option<String>)> = sqlx::query_as(
+        "SELECT asleep_since, ended_programs, CASE WHEN slept_for IS NOT NULL
+                 THEN coalesce((SELECT title FROM sessions r WHERE r.id = slept_for), '') END
          FROM sandboxes b JOIN sessions s ON s.sandbox_id = b.id
          WHERE s.id = $1 AND asleep_since IS NOT NULL",
     )
     .bind(session)
     .fetch_optional(&mut *change)
     .await?;
-    let Some((since, programs)) = asleep else {
+    let Some((since, programs, room_for)) = asleep else {
         return Ok(None);
     };
     let since = since.format(&Rfc3339).unwrap_or_default();
@@ -380,8 +424,14 @@ pub async fn tell_waking(change: &mut PgConnection, session: Uuid) -> sqlx::Resu
     if is_told {
         return Ok(None);
     }
-    if let Some(ended) = explain_ended(programs.as_deref()) {
-        entry["ended"] = ended.into();
+    // Plugins show this as it is, also older ones, so the reason goes there too.
+    let why = room_for.map(|title| explain_room(&title));
+    let told: Vec<String> = why
+        .into_iter()
+        .chain(explain_ended(programs.as_deref()))
+        .collect();
+    if !told.is_empty() {
+        entry["ended"] = told.join(" ").into();
     }
     add_entry(change, session, None, entry).await
 }

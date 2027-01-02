@@ -36,6 +36,8 @@ pub struct Facts {
     pub folder: String,
     /// Whether it goes on after the session, for others of the same person.
     pub personal: bool,
+    /// Whether it goes to sleep with time. Others only do if their owner needs the place.
+    pub sleeps: bool,
     /// Whether it can reach the internet, or only approved sites.
     pub internet: bool,
     pub inside: Inside,
@@ -171,16 +173,16 @@ impl Facts {
                 "From videos, take single pictures with `ffmpeg` first.".into()
             }
             "videos" => String::new(),
-            // Only those that people share between sessions go to sleep.
-            "running" if self.personal => {
+            "running" if self.sleeps => {
                 "**Programs that keep running,** such as a web server, end when the sandbox goes to \
                  sleep after a while without work. The user can open their pages from the sandbox's \
                  page in the swarm."
                     .into()
             }
             "running" => {
-                "**Programs that keep running,** such as a web server: the user can open their pages \
-                 from the sandbox's page in the swarm."
+                "**Programs that keep running,** such as a web server, end if another session of the \
+                 user needs this sandbox's place. The user can open their pages from the sandbox's \
+                 page in the swarm."
                     .into()
             }
             _ => return None,
@@ -335,6 +337,7 @@ mod tests {
             memory_mb: 4096,
             folder: "/workspace/one".into(),
             personal,
+            sleeps: personal,
             internet: true,
             inside: Inside::parse(said),
         }
@@ -375,7 +378,7 @@ mod tests {
              session only. If a project always needs something, suggest adding it to the machine's \
              image.\n",
             "You can look at pictures.\n",
-            "a web server: the user can open",
+            "a web server, end if another session of the user needs this sandbox's place. The user can",
         ] {
             assert!(told.contains(expected), "{expected}: {told}");
         }
@@ -402,6 +405,23 @@ mod tests {
         }
         let mac = facts(Kind::Direct, true, "system macOS 26.1\nuser 502");
         assert!(mac.sandbox().contains("a computer with macOS 26.1. It may"));
+    }
+
+    #[test]
+    fn an_administrators_own_text_only_changes_where_it_has_a_word_in_braces() {
+        let own = "Greet the penguins.\n\n**Programs that keep running** are your own affair.";
+        for personal in [true, false] {
+            let facts = facts(Kind::Container, personal, LOOKED);
+            assert_eq!(fill(own, &facts), own);
+            // What the swarm says of programs is true for this sandbox, in any text.
+            let running = facts.value("running").unwrap();
+            assert!(fill(STANDARD, &facts).contains(&running));
+            let with = fill("Greet the penguins. {running} Greet the bears.", &facts);
+            assert_eq!(
+                with,
+                format!("Greet the penguins. {running} Greet the bears.")
+            );
+        }
     }
 
     #[test]

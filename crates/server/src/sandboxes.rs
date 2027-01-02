@@ -30,7 +30,7 @@ use crate::{
     people::lock_owner,
     programs::Programs,
     setups::{self, SETUPS_SINCE},
-    sleep::explain_ended,
+    sleep::{explain_ended, explain_room},
     stops::{Because, stop_in_sandboxes, stop_without_access},
     updates,
     without_asking::Warning,
@@ -88,8 +88,10 @@ pub struct Sandbox {
     earlier_setup: bool,
     /// What ran in it before it fell asleep, in words. Only while it sleeps or wakes up.
     ended_programs: Option<String>,
-    /// Missing if it never goes to sleep by itself.
-    sleeps: Option<Sleeps>,
+    /// Why it sleeps, if that isn't only because nobody used it. As long as the same.
+    pub slept_because: Option<String>,
+    /// When it goes to sleep by itself.
+    sleeps: Sleeps,
     /// Where commands start, and sessions work or have their folders.
     workspace: String,
 }
@@ -98,8 +100,8 @@ pub struct Sandbox {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Sleeps {
-    /// After so long without any use.
-    idle_minutes: i32,
+    /// After so long without any use. Missing if it only sleeps when its owner needs its place.
+    idle_minutes: Option<i32>,
     /// How long its owner can keep it running anyway.
     most_awake_hours: i32,
     /// Until when they do, if so.
@@ -187,6 +189,8 @@ struct Row {
     asleep_since: Option<OffsetDateTime>,
     awake_until: Option<OffsetDateTime>,
     ended_programs: Option<Vec<String>>,
+    /// The title of the session that needed its place, if it sleeps because of that.
+    room_for: Option<String>,
     idle_minutes: i32,
     most_awake_hours: i32,
     workspace: String,
@@ -214,6 +218,8 @@ macro_rules! image_prevents_root {
 const SANDBOX: &str = concat!(
     "SELECT s.*, host_id, m.network AS machine_network,
         h.direct AS host_direct, idle_minutes, most_awake_hours,
+        CASE WHEN asleep_since IS NOT NULL AND slept_for IS NOT NULL
+            THEN coalesce((SELECT title FROM sessions r WHERE r.id = slept_for), '') END AS room_for,
         coalesce(tells_root, false) AND ",
     gives_root!(),
     " AS machine_gives_root, m.root = 'on' AS root_anyway, ",
@@ -264,6 +270,7 @@ impl Row {
         let reported = hosts.reported(row.host_id);
         let reported = reported.and_then(|mut all| all.remove(&row.id));
         let Reported { usage, refused } = reported.unwrap_or_default();
+        let sleeps = matches!(state, State::FallingAsleep | State::Asleep | State::Waking);
         Sandbox {
             usage,
             refused,
@@ -287,19 +294,17 @@ impl Row {
                 .is_some_and(|has| has != (row.machine_gives_root && !row.image_prevents_root)),
             root_problem: row.root_problem,
             earlier_setup: row.earlier_setup,
-            ended_programs: match state {
-                State::FallingAsleep | State::Asleep | State::Waking => {
-                    explain_ended(row.ended_programs.as_deref())
-                }
-                _ => None,
-            },
-            sleeps: row.personal.then_some(Sleeps {
-                idle_minutes: row.idle_minutes,
+            ended_programs: sleeps
+                .then(|| explain_ended(row.ended_programs.as_deref()))
+                .flatten(),
+            slept_because: row.room_for.filter(|_| sleeps).as_deref().map(explain_room),
+            sleeps: Sleeps {
+                idle_minutes: row.personal.then_some(row.idle_minutes),
                 most_awake_hours: row.most_awake_hours,
                 awake_until: row
                     .awake_until
                     .filter(|until| *until > OffsetDateTime::now_utc()),
-            }),
+            },
             workspace: row.workspace,
         }
     }

@@ -75,7 +75,7 @@ impl Place {
 
     /// Everything that waits for the host's row now does so for a while, in the order in which it
     /// came.
-    async fn hold_host(&self) {
+    pub(super) async fn hold_host(&self) {
         let hold = "DO $$ BEGIN PERFORM 1 FROM hosts FOR UPDATE; PERFORM pg_sleep(6); END $$";
         self.home.database.run(hold).await;
     }
@@ -113,7 +113,7 @@ impl Place {
     }
 
     /// Changes how long someone keeps a sandbox running.
-    async fn keep(&self, sandbox: &str, hours: i32) -> Response {
+    pub(super) async fn keep(&self, sandbox: &str, hours: i32) -> Response {
         let change = json!({ "keepRunningHours": hours });
         self.home.riley.patch(sandbox, change).await
     }
@@ -138,12 +138,16 @@ impl Place {
 
     /// As if the last hour had passed without anything.
     pub(super) async fn an_hour_passes(&self) {
+        self.minutes_pass(60).await;
+    }
+
+    pub(super) async fn minutes_pass(&self, minutes: u32) {
         for (table, at) in [
             ("sandboxes", "used_at"),
             ("sessions", "active_at"),
             ("session_questions", "asked_at"),
         ] {
-            let change = format!("UPDATE {table} SET {at} = {at} - interval '1 hour'");
+            let change = format!("UPDATE {table} SET {at} = {at} - interval '{minutes} minutes'");
             self.home.database.run(&change).await;
         }
     }
@@ -355,10 +359,11 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
         shown["endedPrograms"],
         "Programs that ran in it have ended."
     );
-    // Only personal ones sleep.
+    // Others only sleep if their owner needs the place.
     let shown = riley.json(&other).await;
     assert_eq!(shown["state"], "running");
-    assert!(shown["sleeps"].is_null(), "{shown}");
+    let sleeps = json!({ "idleMinutes": null, "mostAwakeHours": 8, "awakeUntil": null });
+    assert_eq!(shown["sleeps"], sleeps);
 
     // The server was updated meanwhile, and hosts only say where a workspace is while it runs.
     let guessed = "UPDATE sandboxes SET workspace = '/guessed'";

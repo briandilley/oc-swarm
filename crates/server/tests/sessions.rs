@@ -61,6 +61,8 @@ mod private;
 mod programs;
 #[path = "sessions/removals.rs"]
 mod removals;
+#[path = "sessions/room.rs"]
+mod room;
 #[path = "sessions/shared.rs"]
 mod shared;
 #[path = "sessions/shared_models.rs"]
