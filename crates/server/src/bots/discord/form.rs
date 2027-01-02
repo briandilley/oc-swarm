@@ -18,6 +18,9 @@ const LONGEST_LINE: usize = 400;
 const GOES_ON: char = '\u{f8f0}';
 /// An answer with more of them becomes a file.
 const MOST_PARTS: usize = 5;
+/// In characters, for all tables of an answer together. The others stay as the agent wrote them. With more, the
+/// answer would be a file anyway.
+const LONGEST_TABLES: usize = MOST_PARTS * LONGEST_PART;
 /// Of an answer that Discord didn't take with its form.
 const LONGEST_PLAIN: usize = 1_750;
 const LONGEST_MODEL: usize = 100;
@@ -300,12 +303,14 @@ fn cells(line: &str) -> Vec<&str> {
     line.split('|').map(str::trim).collect()
 }
 
-/// Discord shows no tables, so they become blocks of code with even columns. Takes a tidy text.
+/// Discord shows no tables, so they become blocks of code with even columns, as long as those stay small. Takes a tidy
+/// text.
 fn with_tables(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut in_code = false;
     let mut out: Vec<String> = Vec::new();
     let mut at = 0;
+    let mut left = LONGEST_TABLES;
     while let Some(line) = lines.get(at) {
         in_code ^= line.starts_with("```");
         let is_table =
@@ -320,16 +325,22 @@ fn with_tables(text: &str) -> String {
             .chain(rows)
             .map(|row| cells(row))
             .collect();
-        at += rows.len() + 1;
-        let columns = rows.iter().map(Vec::len).max().unwrap_or_default();
-        let width = |column: usize| {
-            let cells = rows.iter().filter_map(|row| row.get(column));
-            cells
-                .map(|cell| cell.chars().count())
-                .max()
-                .unwrap_or_default()
+        let all = &lines[at..=at + rows.len()];
+        at += all.len();
+        let mut widths = Vec::new();
+        for row in &rows {
+            widths.resize(widths.len().max(row.len()), 0);
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = cell.chars().count().max(*width);
+            }
+        }
+        // Even columns can make it much larger than it was.
+        let wide = widths.iter().sum::<usize>() + 2 * widths.len();
+        let Some(rest) = left.checked_sub(wide.saturating_mul(rows.len() + 1)) else {
+            out.extend(all.iter().map(|line| (*line).to_owned()));
+            continue;
         };
-        let widths: Vec<usize> = (0..columns).map(width).collect();
+        left = rest;
         let mut shown = rows.iter().map(|row| {
             let cells = widths.iter().enumerate().map(|(column, width)| {
                 let cell = row.get(column).copied().unwrap_or_default();
@@ -369,6 +380,33 @@ mod tests {
 
     fn text(written: &Written) -> &str {
         written.fields["content"].as_str().unwrap()
+    }
+
+    #[test]
+    fn a_large_table_stays_as_it_is() {
+        let table = |width: usize, rows: usize| {
+            let wide = "a".repeat(width);
+            format!(
+                "one|two|three\n--|--|--\n{wide}|b|c{}",
+                "\nd||e".repeat(rows)
+            )
+        };
+        assert!(with_tables(&table(100, 50)).starts_with("```\none"));
+        for large in [
+            table(10_000, 2_000),
+            table(2_000, 10_000),
+            "--|--\n".repeat(10_000),
+        ] {
+            assert_eq!(with_tables(&large), large);
+        }
+        let columns = format!("{}\n--|--{}", "|".repeat(50_000), "\n|a|".repeat(10_000));
+        assert_eq!(with_tables(&columns), columns);
+        // Many together count as a large one.
+        let many = vec![table(40, 40); 100].join("\n\n");
+        assert!(with_tables(&many).len() < many.len() + LONGEST_TABLES);
+        let around = format!("Before\n\n{}\n\n{}", table(10_000, 10), table(5, 1));
+        let shown = with_tables(&around);
+        assert!(shown.starts_with(&format!("Before\n\n{}\n\n```\none", table(10_000, 10))));
     }
 
     #[test]
