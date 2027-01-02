@@ -49,6 +49,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
   const running = sandbox.state === "running" && machine?.state !== "offline"
   // Commands and terminals wake it up.
   const wakes = sleeps(sandbox) && machine?.state !== "offline"
+  const awake = sandbox.sleeps ?? sandbox.makesRoom
   return (
     <Page
       title={sandbox.name}
@@ -95,7 +96,7 @@ function Details({ sandbox }: { sandbox: Sandbox }) {
             const name = nameOf(connection, connections)
             return [name, <Git connection={connection} name={name} sandbox={sandbox} machine={machine} />] satisfies [string, ReactNode]
           }),
-          ...(sandbox.sleeps ? [["Without use", <Sleep sandbox={sandbox} times={sandbox.sleeps} />] satisfies [string, ReactNode]] : []),
+          ...(awake ? [["Without use", <Sleep sandbox={sandbox} times={awake} />] satisfies [string, ReactNode]] : []),
           ["Created", <When at={sandbox.createdAt} />],
         ]}
       />
@@ -150,9 +151,9 @@ function long(minutes: number) {
   return `${count} ${unit}${count === 1 ? "" : "s"}`
 }
 
-function Sleep({ sandbox, times }: { sandbox: Sandbox; times: NonNullable<Sandbox["sleeps"]> }) {
+function Sleep({ sandbox, times }: { sandbox: Sandbox; times: NonNullable<Sandbox["makesRoom"]> }) {
   const keep = useChange((hours: number) => request("PATCH", `/sandboxes/${sandbox.id}`, { keepRunningHours: hours }))
-  const { idleMinutes, mostAwakeHours, awakeUntil } = times
+  const { mostAwakeHours, awakeUntil } = times
   const choices = [...new Set([...HOURS.filter((hours) => hours < mostAwakeHours), mostAwakeHours])].filter(Boolean)
   const runs = ["starting", "waking", "running"].includes(sandbox.state)
   return (
@@ -163,7 +164,11 @@ function Sleep({ sandbox, times }: { sandbox: Sandbox; times: NonNullable<Sandbo
             Keeps running until <When at={awakeUntil} />
           </>
         ) : (
-          `Goes to sleep after ${long(idleMinutes)}, instead of running until you stop it. That ends what runs in it, but its files stay.`
+          `${
+            sandbox.sleeps
+              ? `Goes to sleep after ${long(sandbox.sleeps.idleMinutes)}, or after 2 minutes if another session of yours needs its place.`
+              : "Goes to sleep only if another session of yours needs its place, after 2 minutes."
+          } That ends what runs in it, but its files stay.`
         )}
       </Text>
       {runs && awakeUntil && (

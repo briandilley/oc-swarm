@@ -512,6 +512,7 @@ function StartForm(props: {
             <Stack gap="sm">
               <Text size="sm">
                 {full.reason} You can start the session now. It waits up to a day, and goes on by itself once there is a place.
+                {full.for === "share" && " A sandbox of yours that is unused for 2 minutes goes to sleep for it. Its files stay."}
               </Text>
               {full.for === "share" && <InTheWay machine={machine} />}
             </Stack>

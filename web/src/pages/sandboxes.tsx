@@ -24,7 +24,10 @@ const STATES: Record<Sandbox["state"], { label: string; color: string; changing?
 
 export function SandboxState({ sandbox, offline }: { sandbox: Sandbox; offline: boolean }) {
   const { label, color, changing } = STATES[sandbox.state]
-  const asleep = sandbox.state === "asleep" ? "Nobody used it for a while. Its files are safe, and your next prompt wakes it up." : null
+  const asleep =
+    sandbox.state === "asleep"
+      ? `${sandbox.sleptBecause ?? "Nobody used it for a while."} Its files are safe, and your next prompt wakes it up.`
+      : sandbox.sleptBecause
   const why = offline ? sandbox.stoppedBecause : sandbox.problem || sandbox.stoppedBecause || asleep
   return (
     <>

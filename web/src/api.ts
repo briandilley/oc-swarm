@@ -96,9 +96,13 @@ export type Sandbox = {
   earlierSetup: boolean
   /** What ran in it before it fell asleep, in words. */
   endedPrograms: string | null
-  /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it
-   * never sleeps. */
+  /** Why it sleeps, if that isn't only because nobody used it. */
+  sleptBecause: string | null
+  /** When it goes to sleep without use, and until when its owner keeps it running anyway. Null if it only sleeps when
+   * another session of theirs needs its place. */
   sleeps: (SleepTimes & { awakeUntil: string | null }) | null
+  /** The same for that kind, and null for the other. */
+  makesRoom: (Omit<SleepTimes, "idleMinutes"> & { awakeUntil: string | null }) | null
   /** Where commands start, and sessions work or have their folders. */
   workspace: string
   /** Connections that weren't allowed, the latest first. */

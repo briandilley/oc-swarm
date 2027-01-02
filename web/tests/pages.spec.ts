@@ -3108,6 +3108,11 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await expect(riley.getByText("Agent at work")).toHaveCount(0)
   await riley.waitForTimeout(300)
   await riley.screenshot({ path: "test-results/machine-sessions.png", fullPage: true })
+  // One for a single session only makes room, and can be kept running too.
+  await others.getByRole("link", { name: "Session sandbox" }).first().click()
+  await expect(riley.getByText("Goes to sleep only if another session of yours needs its place, after 2 minutes.")).toBeVisible()
+  await riley.screenshot({ path: "test-results/separate-sandbox.png", fullPage: true })
+  await riley.goBack()
   // Nobody can look into it while it is stopped, but starting it helps.
   await press(riley, "Stop Personal sandbox")
   await expect(dialog(riley)).toContainText("for all your sessions in it")
