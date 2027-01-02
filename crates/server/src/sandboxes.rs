@@ -90,8 +90,11 @@ pub struct Sandbox {
     ended_programs: Option<String>,
     /// Why it sleeps, if that isn't only because nobody used it. As long as the same.
     pub slept_because: Option<String>,
-    /// When it goes to sleep by itself.
-    sleeps: Sleeps,
+    /// When it goes to sleep with time. Missing if it never does.
+    sleeps: Option<Sleeps>,
+    /// For one that only sleeps if its owner needs its place. Apart from `sleeps`, because pages from before an
+    /// update, which are still open, would show that without its minutes.
+    makes_room: Option<Awake>,
     /// Where commands start, and sessions work or have their folders.
     workspace: String,
 }
@@ -100,8 +103,15 @@ pub struct Sandbox {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Sleeps {
-    /// After so long without any use. Missing if it only sleeps when its owner needs its place.
-    idle_minutes: Option<i32>,
+    /// After so long without any use.
+    idle_minutes: i32,
+    #[serde(flatten)]
+    awake: Awake,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Awake {
     /// How long its owner can keep it running anyway.
     most_awake_hours: i32,
     /// Until when they do, if so.
@@ -270,7 +280,25 @@ impl Row {
         let reported = hosts.reported(row.host_id);
         let reported = reported.and_then(|mut all| all.remove(&row.id));
         let Reported { usage, refused } = reported.unwrap_or_default();
-        let sleeps = matches!(state, State::FallingAsleep | State::Asleep | State::Waking);
+        let is_asleep = matches!(state, State::FallingAsleep | State::Asleep | State::Waking);
+        let awake = Awake {
+            most_awake_hours: row.most_awake_hours,
+            awake_until: row
+                .awake_until
+                .filter(|until| *until > OffsetDateTime::now_utc()),
+        };
+        let (sleeps, makes_room) = if row.personal {
+            let idle_minutes = row.idle_minutes;
+            (
+                Some(Sleeps {
+                    idle_minutes,
+                    awake,
+                }),
+                None,
+            )
+        } else {
+            (None, Some(awake))
+        };
         Sandbox {
             usage,
             refused,
@@ -294,17 +322,16 @@ impl Row {
                 .is_some_and(|has| has != (row.machine_gives_root && !row.image_prevents_root)),
             root_problem: row.root_problem,
             earlier_setup: row.earlier_setup,
-            ended_programs: sleeps
+            ended_programs: is_asleep
                 .then(|| explain_ended(row.ended_programs.as_deref()))
                 .flatten(),
-            slept_because: row.room_for.filter(|_| sleeps).as_deref().map(explain_room),
-            sleeps: Sleeps {
-                idle_minutes: row.personal.then_some(row.idle_minutes),
-                most_awake_hours: row.most_awake_hours,
-                awake_until: row
-                    .awake_until
-                    .filter(|until| *until > OffsetDateTime::now_utc()),
-            },
+            slept_because: row
+                .room_for
+                .filter(|_| is_asleep)
+                .as_deref()
+                .map(explain_room),
+            sleeps,
+            makes_room,
             workspace: row.workspace,
         }
     }

@@ -362,8 +362,10 @@ async fn an_unused_sandbox_sleeps_until_the_next_prompt() {
     // Others only sleep if their owner needs the place.
     let shown = riley.json(&other).await;
     assert_eq!(shown["state"], "running");
-    let sleeps = json!({ "idleMinutes": null, "mostAwakeHours": 8, "awakeUntil": null });
-    assert_eq!(shown["sleeps"], sleeps);
+    let awake = json!({ "mostAwakeHours": 8, "awakeUntil": null });
+    assert_eq!(shown["makesRoom"], awake);
+    // A page from before an update, which is still open, would show this.
+    assert!(shown["sleeps"].is_null(), "{shown}");
 
     // The server was updated meanwhile, and hosts only say where a workspace is while it runs.
     let guessed = "UPDATE sandboxes SET workspace = '/guessed'";
@@ -728,6 +730,7 @@ async fn people_and_administrators_choose_when_sandboxes_sleep() {
     let shown = riley.json(&sandbox).await;
     let usual = json!({ "idleMinutes": 30, "mostAwakeHours": 8, "awakeUntil": null });
     assert_eq!(shown["sleeps"], usual);
+    assert!(shown["makesRoom"].is_null(), "{shown}");
 
     let set = async |by: &Browser, idle: i32, most: i32| {
         let times = json!({ "idleMinutes": idle, "mostAwakeHours": most });
