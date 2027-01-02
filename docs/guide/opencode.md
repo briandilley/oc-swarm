@@ -81,12 +81,12 @@ If you have a [bot](bots.md#follow-its-work-from-opencode), its sessions are bel
 Type what the agent should do. Its reply and the tools it uses appear as they happen, and Esc twice stops it. A prompt that
 hasn't left your computer by then isn't sent later either, and the next answer says so. When the agent needs your answer, a question
 shows exactly what it wants to do. Allow it once, for the session, or refuse and say why.
+While you type, a new question waits until you pause, and a line at the bottom says so. Your text stays in the prompt, and an Enter for
+it allows nothing.
 
 If you press Esc twice before the agent has written anything or used a tool, OpenCode puts your prompt back into the input, so that
 you can change it. The agent got it already, so a line below your next prompt tells it which one that replaces. The web page and your
 other devices show both prompts, and that line.
-While you type, a new question waits until you pause, and a line at the bottom says so. Your text stays in the prompt, and an Enter for
-it allows nothing.
 
 - **While you work on something else,** a line at the bottom says when a remote agent needs you. Click it, press Ctrl+Y or run
   `/swarm-answer`. You can also answer in your browser or on your phone. The first answer counts.
