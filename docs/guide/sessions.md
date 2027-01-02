@@ -170,8 +170,8 @@ A hostile site can try to take over your keyboard while you write to the agent. 
 character or more may have gone there. It can't always notice, so look where your text appears before you write something private.
 
 **Your browser doesn't show the preview here?** Choose **Open in tab**. Without a domain, your browser asks about the certificate of
-previews there once, and then **Try again** shows it next to the conversation. We only tried this in
-Chromium, and nobody has tried it in Safari yet, so other browsers may only show previews in a tab.
+previews there once, and then **Try again** shows it next to the conversation. We tried this in
+Chromium and in Safari on an iPhone. Nobody has tried it in Firefox yet, so other browsers may only show previews in a tab.
 
 You see previews of one sandbox at a time. Opening one of another sandbox closes the first, and the page tells you before. The page
 of a sandbox lists all its programs that wait for connections under **Ports**, and **Open preview** there opens a tab.

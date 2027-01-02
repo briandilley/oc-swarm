@@ -40,24 +40,34 @@ stand-ins for services that need someone's own account. This page says which is 
 - Updating the plugin from beta.11 to beta.12 from npm on Linux, by itself and with `opencode plugin update`
 - Building and trying a newer OpenCode version from the real npm registry
 - Installing a system package of Debian from its real servers, as root in a sandbox in Docker on Linux. It worked there, and still did after
-  the sandbox had gone to sleep and woke up again. A test installed it, not an agent, and didn't wait a whole hour for the sleep
+  the sandbox had gone to sleep and woke up again. A test did that, and didn't wait for the sleep
 - Sign-in with Keycloak, Authentik and Authelia
 - Previews and phones behind Caddy and nginx
 - A preview next to a session's conversation in Chromium on Linux: a plain HTML page, a new React project with Vite, and a new Expo
   project's web version. Changes of the code appeared by themselves in the last two
 - Sharing a preview with someone else through its link, in Chromium on Linux
+- **An agent in the swarm with a real Claude plan,** in Docker on Linux with 0.1.0-beta.21. It wrote and ran programs, went on after it was
+  stopped with Esc, and [worked without asking](opencode.md#let-an-agent-work-without-asking) in one session. It built a small web page and
+  kept it running, and installed a system package with `apt-get` that was still there after its sandbox was stopped and started
+- A real ChatGPT plan, signed in from OpenCode on macOS: its models appeared, and an agent answered several times and used tools
+- [A real GitHub account](opencode.md#choose-a-repository), connected on the web page, with the private repository of an organization: an agent cloned it, pushed a branch and
+  opened a draft pull request, without a login of its own. In a separate sandbox that wasn't allowed to use the account, it got the
+  repository, but `gh` wasn't signed in
+- [OpenCode Mobile](phone.md) on a real iPhone: adding it, working with that agent, and a notification on the locked phone that opened the
+  session. A video, a PDF and a text file arrived, and the agent took pictures out of the video and described them. A video of more than 200 MB was
+  refused, and the web page said why
+- That web page next to its session's conversation, in Safari on the iPhone, after Safari had asked about its certificate in a tab
 - Requests to a small model in a real Ollama through the server, with tools, but not yet a whole agent's work
 
 ## Tested, but only with a stand-in
 
 Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if you try one of these, whether it works or not.
 
-- **An agent in the swarm with a real AI.** That goes for API keys, for Claude and ChatGPT plans, and for shared local models, and also for
-  agents that [work without asking](opencode.md#let-an-agent-work-without-asking)
+- **An agent in the swarm with a real API key or a shared local model.** Claude and ChatGPT plans were tried, see above
 - Hearing of an [agent that works for long](opencode.md#agents-that-work-for-long). Our tests set the hours instead of waiting for them
 - Signing in to ChatGPT on the web page. Nobody has copied the address on a real phone yet
 - The same Claude or ChatGPT plan on several computers
-- Connecting a real GitHub account in the swarm, and its [list of repositories](opencode.md#choose-a-repository). Only GitHub's own `gh`, which gets the login, was tried with one, outside of the swarm
+- The [list of repositories](opencode.md#choose-a-repository) of a real GitHub account, several accounts of one person, and an organization with a sign-in of its own (SAML)
 - [The image and its script](hosts.md#the-image-and-its-script). Our tests set it up in `debian:13` and `ubuntu:26.04` through a real server and Docker, with the real
   downloads. Its tools worked as root and as the ordinary user, and [in a virtual machine](virtual-machines.md#with-the-tools-of-a-machine).
   That was on Intel. On ARM, only the script itself was run by hand, in a container with the same rights on a Mac with Docker 20.10.21
@@ -68,8 +78,6 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
 - Moving a server to another computer with a backup. Our tests do that with real servers and Docker, but on one computer
 - Going back by itself if a new version of the server or of a host can't start. These versions were made up for the test
 - Updates of the plugin from GitHub. They were tested with a stand-in for GitHub on the same computer
-- OpenCode Mobile on an iPhone, which was tried by hand with a stand-in for the swarm. Only adding an iPhone, with the certificate, was also
-  done with a real one
 
 ## Not tried yet
 
@@ -86,8 +94,8 @@ Please tell us in an [issue](https://github.com/briandilley/oc-swarm/issues) if 
   signed in at once
 - A database's client through the proxy, with a Mac as the host
 - OpenCode Mobile on Android
-- Files from OpenCode Mobile on a real phone. Our tests play the app, whose requests are known from its source
-- A preview next to a session's conversation in Safari or Firefox, on a real phone, or after a real question about its certificate
+- A file from OpenCode Mobile for a sandbox that sleeps
+- A preview next to a session's conversation in Firefox, or in Safari on a Mac
 - OpenCode Desktop. It doesn't load the plugin
 
 ## Planned

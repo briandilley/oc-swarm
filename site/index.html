@@ -367,7 +367,7 @@ oc-swarm server</code></pre></div>
       model's server could technically read them.</li>
     <li><strong>Agents can work without the internet,</strong> if the model runs on your own hardware.</li>
   </ul>
-  <p>So far, only our tests have run whole agents, with stand-ins for these AI services.
+  <p>So far, whole agents have run with real Claude and ChatGPT plans. None has used a real API key or a local model yet.
     <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/ai.md">AI connections</a> explains each kind, and
     <a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/shared-models.md">Shared models</a> how to add your own.</p>
 </section>
@@ -555,7 +555,7 @@ oc-swarm server</code></pre></div>
         </tr>
         <tr>
           <th scope="row">How mature it is</th>
-          <td><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/status.md">Very young. Only betas are out, and whole agents have only run with stand-ins for the AI</a></td>
+          <td><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/status.md">Very young. Only betas are out, and few people have used them with a real AI so far</a></td>
           <td><a href="https://github.com/pingdotgg/t3code/releases">Since February 2026, still at version 0.1</a>, but with <a href="https://github.com/pingdotgg/t3code">over 100,000 stars</a></td>
           <td><a href="https://code.claude.com/docs/en/claude-code-on-the-web">Part of all paid plans</a>. Machines of your own are <a href="https://code.claude.com/docs/en/self-hosted-environments">a beta</a></td>
           <td><a href="https://github.com/coder/coder">Public since 2021</a>, with <a href="https://coder.com/pricing">a yearly security audit and paid support</a></td>
@@ -595,6 +595,10 @@ oc-swarm server</code></pre></div>
         and 2.7.0 only in automatic tests on Linux.
         A preview next to a session's conversation, and sharing one with someone else, in Chromium on Linux.
         Installing the plugin with one command, from npm on a Mac and on Linux, and from GitHub on Linux. Updating it from npm on Linux.</p>
+        <p>Agents with real Claude and ChatGPT plans. With Claude, one in Docker on Linux wrote programs, built a web page, and installed a system package that stayed.
+        From a private repository of an organization on GitHub, it pushed a branch and opened a pull request.</p>
+        <p>OpenCode Mobile on a real iPhone, with that agent: notifications, and a video, a PDF and a text file. The page that it built, next
+        to the conversation in Safari there.</p>
         <p>The program <code>oc-swarm</code> with a published beta, on new computers with Ubuntu: the install command, a server, a host on
         another computer, taking over a server from a copy of the source, and one update of everything on a computer that was server and host.
         Backups, restoring one on the same computer, and removing the server and the host. Installing it with Homebrew on macOS and Linux.
@@ -603,24 +607,21 @@ oc-swarm server</code></pre></div>
         stand-in for Docker.</p>
         <p>From a copy of the source: installing betas with the real downloads, with a host on the same
         computer, and updating both, also without the internet.</p>
-        <p>Installing a system package of Debian in a sandbox in Docker on Linux. It was still there after the sandbox had slept. A test
-        installed it, not an agent.</p></dd>
+        <p>Installing a system package of Debian in a sandbox in Docker on Linux. It was still there after the sandbox had slept.</p></dd>
     </div>
     <div>
       <dt>Only with a stand-in</dt>
-      <dd>An agent in the swarm with a real AI, whether by API key, Claude or ChatGPT plan, or shared local model. That also goes for
-        agents that work without asking. Hearing of an agent that works for long. Signing in to ChatGPT
-        on the web page. The same plan on several computers. Connecting a real GitHub
-        account in the swarm. Bots in Slack and Discord, also with GitHub. Setting up the image for sandboxes with the standard script. Installing system packages of Alpine and Fedora in a sandbox. Moving a server to another computer with a backup. OpenCode Mobile on an iPhone. Updates of the plugin from GitHub.
+      <dd>An agent in the swarm with a real API key or a shared local model. Hearing of an agent that works for long. Signing in to ChatGPT
+        on the web page. The same plan on several computers. The list of
+        repositories of a real GitHub account, and several accounts. Bots in Slack and Discord, also with GitHub. Setting up the image for sandboxes with the standard script. Installing system packages of Alpine and Fedora in a sandbox. Moving a server to another computer with a backup. Updates of the plugin from GitHub.
         Going back by itself if a new version of the server or of a host can't
         start.</dd>
     </div>
     <div>
       <dt>Not tried yet</dt>
       <dd>Stable versions, because none is out yet. Linux computers with an ARM processor, as a server or a host. A restart of
-        a real Mac that is a host. An agent that builds an iPhone app in a sandbox directly on a Mac. OpenCode Mobile on Android, and
-        sending files from it on a real phone.
-        A preview next to a session's conversation in Safari or Firefox.</dd>
+        a real Mac that is a host. An agent that builds an iPhone app in a sandbox directly on a Mac. OpenCode Mobile on Android.
+        A preview next to a session's conversation in Firefox, or in Safari on a Mac.</dd>
     </div>
   </dl>
   <p><a href="https://github.com/briandilley/oc-swarm/blob/main/docs/guide/status.md">The whole list, with plans and known limits</a>. If you
