@@ -591,14 +591,23 @@ async fn people_take_turns_at_the_model_server() {
     done(shared.alex.patch(&shared.tower, more).await).await;
     assert_eq!(second.start().await.0, 200);
     shared.running(2).await;
-    // Someone who leaves the line doesn't get a turn.
+    // Someone who leaves the line doesn't get a turn, but the next one does.
     let mut fourth = shared.laptop.ask("answer").await;
-    fourth.line().await;
+    assert_eq!(fourth.line().await, json!({ "waiting": 1 }));
+    let mut fifth = shared.laptop.ask("answer").await;
+    assert_eq!(fifth.line().await, json!({ "waiting": 2 }));
     shared.models.asked();
+    let since = Instant::now();
     drop(fourth);
-    drop((second, third));
+    // The server hears of each end by itself. If it heard first that a place is free, that would
+    // still be the fourth one's turn.
+    assert_eq!(fifth.line().await, json!({ "waiting": 1 }));
+    assert!(since.elapsed() < AT_ONCE);
+    drop(second);
+    assert_eq!(fifth.start().await.0, 200);
+    drop(third);
     shared.running(0).await;
-    assert!(shared.models.asked().is_empty());
+    assert_eq!(shared.models.asked(), ["POST /v1/chat/completions"]);
 }
 
 #[tokio::test]
