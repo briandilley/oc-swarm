@@ -318,9 +318,14 @@ impl Session {
         }
     }
 
-    /// Whether nothing happens in it any more, and its agent daemon only has to confirm a stop.
+    /// Whether its agent was done already, and its daemon only has to confirm a stop. Who else stopped it knows
+    /// whether that ended something, but the swarm may have. `stopped_because` alone doesn't say so, because it can
+    /// also be about one that was done.
     pub fn only_stops(&self) -> bool {
-        matches!(self.state, State::Idle) && self.stopping && self.ended_because.is_none()
+        matches!(self.state, State::Idle)
+            && self.stopping
+            && !self.stopped_by_swarm
+            && self.ended_because.is_none()
     }
 
     /// What it does, for another agent of its plan.

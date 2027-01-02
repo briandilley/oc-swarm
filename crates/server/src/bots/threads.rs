@@ -431,7 +431,7 @@ impl Bots {
             Progress::Works(problem) => {
                 let Some(message) = row.status else {
                     // The thread heard how the work ended. The title of a new session can come after that, and a stop
-                    // that ended something has a note.
+                    // by a person that ended something has a note.
                     let only_title = turn.iter().all(|entry| entry["type"] == "title");
                     if session.session().only_stops() && only_title && row.note.is_none() {
                         return Ok(());

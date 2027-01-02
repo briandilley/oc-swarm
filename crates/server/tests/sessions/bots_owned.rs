@@ -551,8 +551,24 @@ async fn an_agent_of_a_bot_that_waits_at_a_limit_counts_nothing() {
 }
 
 /// Riley stops a session that is done already, and its title only comes then. With `note`, as if the stop had ended
-/// something after all. The thread has looked at all of that, and at the end of the stop, once this returns.
+/// something after all.
 pub(super) async fn stopped_before_its_title(place: &Place, session: &str, note: Option<&str>) {
+    let stop = async || {
+        let stop = format!("{session}/stop");
+        done(place.home.riley.post(&stop, json!({})).await).await;
+        if let Some(note) = note {
+            let note = json!([{ "text": note }]);
+            let id = super::id(session);
+            let note = format!("UPDATE bot_threads SET note = '{note}' WHERE session_id = '{id}'");
+            place.home.database.run(&note).await;
+        }
+    };
+    stops_before_its_title(place, session, stop).await;
+}
+
+/// The title of a session only comes after `stop`. The thread has looked at all of that, and at the end of the stop,
+/// once this returns.
+async fn stops_before_its_title(place: &Place, session: &str, stop: impl AsyncFnOnce()) {
     let database = &place.home.database;
     let id = super::id(session);
     let has_all = async || {
@@ -570,18 +586,12 @@ pub(super) async fn stopped_before_its_title(place: &Place, session: &str, note:
     // It can't confirm the stop meanwhile.
     let daemon = place.daemon().await;
     docker(&["pause", &daemon]).await;
-    let stop = format!("{session}/stop");
-    done(place.home.riley.post(&stop, json!({})).await).await;
+    stop().await;
     let title = format!(
         "INSERT INTO session_entries (session_id, number, entry)
          SELECT session_id, max(number) + 1, '{{\"type\":\"title\",\"title\":\"Late\"}}'
          FROM session_entries WHERE session_id = '{id}' GROUP BY session_id"
     );
-    if let Some(note) = note {
-        let note = json!([{ "text": note }]);
-        let note = format!("UPDATE bot_threads SET note = '{note}' WHERE session_id = '{id}'");
-        database.run(&note).await;
-    }
     database.run(&title).await;
     // Threads are looked at every three seconds.
     sleep(Duration::from_secs(7)).await;
@@ -604,4 +614,38 @@ async fn a_thread_hears_only_once_that_its_agent_is_done() {
     let stopped = "Stopped by Riley.";
     stopped_before_its_title(&bot.place, &session, Some(stopped)).await;
     assert_eq!(bot.slack.states(GENERAL, &thread), ["Done.", stopped]);
+}
+
+/// Here the bot loses its AI connection.
+#[tokio::test]
+async fn a_thread_hears_of_a_stop_by_the_swarm_only_if_that_ended_something() {
+    for waits in [false, true] {
+        let bot = Bot::new().await;
+        bot.is_known().await;
+        let thread = bot.asks("say: Hello");
+        bot.is_done(&thread).await;
+        let session = bot.session().await;
+        let database = &bot.place.home.database;
+        let connection = database.text("SELECT ai_connection_id::text FROM sessions");
+        let connection = connection.await;
+        let stop = async || {
+            // The server heard only after the end of the turn that the agent goes on once this has ended.
+            let command = "INSERT INTO session_commands (session_id, id, command, on_purpose)
+                 SELECT id, 'sh_1', 'sleep 600', false FROM sessions";
+            if waits {
+                database.run(command).await;
+            }
+            let gone = bot.path(&format!("/ai-connections/{connection}"));
+            done(bot.riley().delete(&gone).await).await;
+            database.run("DELETE FROM session_commands").await;
+        };
+        stops_before_its_title(&bot.place, &session, stop).await;
+        let says = "Stopped. My owner can see why on my page. Write here to go on.";
+        let all = if waits {
+            &["Done.", says][..]
+        } else {
+            &["Done."]
+        };
+        assert_eq!(bot.slack.states(GENERAL, &thread), all, "waits: {waits}");
+    }
 }
