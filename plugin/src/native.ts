@@ -194,37 +194,42 @@ export type Bound = {
   part?: { id: string; length: number }
 }
 
-/** Where plugins whose folder OpenCode closed wait for the next one. All versions of this plugin in OpenCode's service share
- * it, because the next one may be another version. */
-const CLOSED_FOLDERS = Symbol.for("oc-swarm/closed-folders")
-/** Those whose folder OpenCode closed. It closed all their forms too, and does that at once with each new one. */
+/** Has each plugin in OpenCode's service let go, by folder and the oldest first. All versions of this one share it, because
+ * the next one may be another version. */
+const PLUGINS = Symbol.for("oc-swarm/plugins")
+/** Those whose folder OpenCode says that it closed. It closes all forms before that, and each new one at once. So if one
+ * still waits, it meant another folder of the same name, such as one that it gave up while that still loaded. */
 const closed = new WeakSet<Context>()
 
 /**
  * With `opencode reload`, OpenCode closes each folder and loads it again. It keeps this plugin for an answer at work then,
- * maybe for hours, next to the new one. But this one can't ask anything any more, so it is `over` once the new one calls
+ * maybe for hours, next to the new one. But this one can't ask anything any more, so it is `over` once a newer one calls
  * its `takeOver`, and that goes on with the answer. If OpenCode ends, there is no new one, and it goes on after its start.
  */
-function untilNext(context: Context, left: AbortSignal) {
-  const { directory } = context.location
-  type Folders = Map<string, Set<() => void>>
-  const all = globalThis as { [CLOSED_FOLDERS]?: Folders }
-  const folders: Folders = (all[CLOSED_FOLDERS] ??= new Map())
+export function untilNext(context: Context, left: AbortSignal) {
+  type Ref = { directory: string; workspaceID?: string }
+  const here = context.location as Ref
+  const all = globalThis as { [PLUGINS]?: Map<string, Set<() => void>> }
+  const folders = (all[PLUGINS] ??= new Map<string, Set<() => void>>())
+  const plugins = folders.get(here.directory) ?? new Set()
   const next = new AbortController()
   const over = AbortSignal.any([left, next.signal])
-  const letGo = () => next.abort()
+  const letGo = () => void (closed.has(context) && next.abort())
+  folders.set(here.directory, plugins.add(letGo))
+  over.addEventListener("abort", () => plugins.delete(letGo))
   const listen = async () => {
-    const events = context.event.subscribe({ types: ["location.shutdown"], signal: over } as never) as AsyncIterable<any>
-    for await (const { location } of events) {
-      if (location?.directory !== directory) continue
-      closed.add(context)
-      folders.set(directory, (folders.get(directory) ?? new Set()).add(letGo))
-      over.addEventListener("abort", () => folders.get(directory)?.delete(letGo))
-      return
-    }
+    const events = context.event.subscribe({ types: ["location.shutdown"], signal: over } as never)
+    for await (const { location } of events as AsyncIterable<{ location?: Ref }>)
+      if (location?.directory === here.directory && location.workspaceID === here.workspaceID) closed.add(context)
   }
   void listen().catch((error) => over.aborted || console.error("swarm: reload", error))
-  return { over, takeOver: () => folders.get(directory)?.forEach((letGo) => letGo()) }
+  const takeOver = () => {
+    for (const one of plugins) {
+      if (one === letGo) return
+      one()
+    }
+  }
+  return { over, takeOver }
 }
 
 /** Has remote sessions stay remote, and returns what the terminal's part of the plugin asks for. */
@@ -874,6 +879,12 @@ class Native {
     this.leaving.set(local, id)
   }
 
+  /** After a question about a prompt that hasn't left. If OpenCode loaded this again meanwhile, nothing sends it any more. */
+  private stillHere(over: AbortSignal) {
+    if (this.left.aborted) throw refusal("Not sent, because OpenCode closed the question about it before you answered. Send it again.")
+    over.throwIfAborted()
+  }
+
   /** Whether the server has a prompt of this session. */
   private hasArrived = (local: string, { id }: Prompted) =>
     reach((access) => arrived(access, idFrom(`${local}/${id}`))).then(Boolean)
@@ -967,8 +978,11 @@ class Native {
       throw refusal("Not sent. OpenCode doesn't have the files any more, such as after a restart. Attach them again.")
     }
     const secret = files.filter((file) => file.secret)
-    if (secret.length && !(await isMeant(this.context, local, secret, over)))
-      throw refusal(`Not sent, because you left out ${secret.map(({ name }) => inLine(name)).join(", ")}.`)
+    if (secret.length) {
+      const mayLeave = await isMeant(this.context, local, secret, over)
+      this.stillHere(over)
+      if (!mayLeave) throw refusal(`Not sent, because you left out ${secret.map(({ name }) => inLine(name)).join(", ")}.`)
+    }
     const sent: string[] = []
     for (const [at, { name, contents }] of files.entries()) {
       const file = { id: idFrom(`${id}/${at}`), name, contents }
@@ -1597,7 +1611,7 @@ class Native {
         options,
       }
       const given = await filledIn(this.context, local, title, [field], over)
-      over.throwIfAborted()
+      this.stillHere(over)
       if (given?.model === "keep" && model) return this.show(local, model)
       if (given?.model !== "change") throw refusal("Not sent, because you didn't choose a model.")
     }
@@ -2162,13 +2176,11 @@ async function isMeant(context: Context, local: string, files: Attached[], over:
   }
   // In the title, because OpenCode's terminal doesn't show the one of a single field.
   const title = files.length === 1 ? "Does this file hold secrets?" : "Do these files hold secrets?"
-  const given = await filledIn(context, local, title, [field], over)
-  over.throwIfAborted()
-  return given?.send === "yes"
+  return (await filledIn(context, local, title, [field], over))?.send === "yes"
 }
 
 /** Shows a form and waits for what the person fills in. Empty if they close it, and nothing if it is over before. */
-async function filledIn(
+export async function filledIn(
   context: Context,
   local: string,
   title: string,
@@ -2183,9 +2195,12 @@ async function filledIn(
   for (;;) {
     // The terminal has to know whether the question still waits.
     const about = over.reason === SETTLED ? {} : { message: UNANSWERED }
-    if (over.aborted) return void (await form.cancel({ ...(at as object), ...about } as never))
+    // OpenCode may have closed it at this moment.
+    if (over.aborted) return void (await form.cancel({ ...(at as object), ...about } as never).catch(() => {}))
+    const wasClosed = closed.has(context)
     const { state } = await form.get(at)
     if (state.status === "answered") return state.answer as Record<string, unknown>
+    if (state.status === "pending" && wasClosed) closed.delete(context)
     await sleep(300)
     if (state.status === "pending") continue
     // OpenCode says right after it closed all forms that it did, and then nobody refused anything.

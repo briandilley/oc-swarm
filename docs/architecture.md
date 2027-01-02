@@ -1153,7 +1153,8 @@ OpenCode knows with the ones in its settings files, and `/swarm-details` only su
 
 After a reload, OpenCode keeps the old plugin for each answer that is at work, next to the new one. The old one can't ask anything any
 more, because OpenCode closes its forms. So it lets go of remote sessions once the new one is there (`untilNext` in `plugin/src/native.ts`),
-and that goes on with them and asks again.
+and that goes on with them and asks again. If no new one comes, such as because it was removed or doesn't load, the question is gone from
+OpenCode and the agent waits. It can still be answered on the web page.
 
 The server also lets in older workers, from `OLDEST_WORKER` in `crates/protocol/src/lib.rs`, so
 that hosts can be updated after it. The host's page says which ones still wait for that. A worker

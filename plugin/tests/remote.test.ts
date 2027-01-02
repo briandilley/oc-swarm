@@ -299,6 +299,8 @@ before(async () => {
   hostCable = await Cable.to(swarm.url)
   await swarm.joinHost(host, (await alex("POST", `/hosts/${host}/code`)).code, `swarm-worker join ${hostCable.url}`)
   await until("host", async () => (await alex("GET", `/hosts/${host}`)).online)
+  // All of this takes longer than the usual half an hour, and nothing may fall asleep before its test comes.
+  swarm.database("UPDATE hosts SET idle_minutes = 24 * 60")
   await alex("PATCH", `/hosts/${host}/machines/${machine}`, {
     sandboxes: await swarm.sandboxes("alpine:3.20"),
     network: { network: "proxy" },
@@ -1484,6 +1486,77 @@ test("a remote agent goes on through `opencode reload`, which the guide suggests
   assert.equal(promptsIn(remote), 3)
   await terminal.shows("Thanks")
   await terminal.close()
+})
+
+test("closing a question refuses it also after OpenCode loaded everything again, even twice in a row", async () => {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  // The second one begins while OpenCode still loads for the first. `reload.test.ts` has what is rare with that.
+  for (const pauses of [[], [20], [300]]) {
+    await session.send(`$ echo ${pauses.length} ${pauses}`)
+    const before = await session.form()
+    const all = [api("POST", "/location/reload")]
+    for (const pause of pauses) {
+      await sleep(pause)
+      all.push(api("POST", "/location/reload"))
+    }
+    await Promise.all(all)
+    await until("the question again", async () => {
+      const [now, ...more] = (await api("GET", `${session.at}/form`)).body.data
+      assert.deepEqual(more, [])
+      return now && now.id !== before.id
+    })
+    await terminal.shows("Allow once")
+    const remote = await session.remote()
+    assert.equal(await state(remote), "asking")
+    // Once someone could have read it.
+    await sleep(1_200)
+    await terminal.escape()
+    await becomes(remote, "idle")
+    await session.ends(/^Agent: \[shell .*\]/)
+    assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
+  }
+  await terminal.close()
+})
+
+test("a prompt says that it wasn't sent if OpenCode loads everything again while it waits for an answer", async () => {
+  const session = await onMachine()
+  await session.send("One")
+  await session.ends("Agent: One")
+  const remote = await session.remote()
+  const project = join(laptop.home, "project")
+  await mkdir(project, { recursive: true })
+  await writeFile(join(project, ".env"), "KEY=planted-secret")
+  const files = [{ uri: pathToFileURL(join(project, ".env")).href }]
+  const closes = async (title: string) => {
+    const form = await session.form().catch(async () => assert.fail(`no “${title}”:\n${(await session.story()).join("\n")}`))
+    assert.ok(form.title.startsWith(title), form.title)
+    await api("POST", "/location/reload")
+    await session.ends("Problem: Not sent, because OpenCode closed the question about it before you answered. Send it again.")
+    // Nothing sends it later either.
+    await sleep(5_000)
+    assert.equal(promptsIn(remote), 1)
+    assert.deepEqual((await api("GET", `${session.at}/form`)).body.data, [])
+  }
+  await session.send("Read this", { files })
+  await closes("Does this file hold secrets?")
+  const another = async () => {
+    const at = `?location[directory]=${encodeURIComponent(folder())}`
+    assert.equal((await api("POST", `/rpc/oc-swarm/offer${at}`, { input: { model: modelOf("other-model") } })).status, 200)
+    await choose(session, modelOf("other-model"))
+    await session.send("With another model")
+  }
+  await another()
+  await closes("Go on with")
+
+  await another()
+  await settle(session, "change")
+  await session.ends(/With another model$/)
+  await session.send("Read this", { files })
+  const { id } = await session.form()
+  await api("POST", `${session.at}/form/${id}/reply`, { answer: { send: "yes" } })
+  await session.ends(/Read this$/)
+  assert.deepEqual(readBy(remote).map((text) => text.split("\n")[0]), ["One", "With another model", "Read this"])
 })
 
 test("a question that this version doesn't know leads to the web page", async () => {
