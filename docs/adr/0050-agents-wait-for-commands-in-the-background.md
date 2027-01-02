@@ -20,7 +20,7 @@ differ.
   people can keep a sandbox running on that host, after the last other use. That is the same limit as for
   an opened port: someone may come back to it, but a forgotten one holds no place for days. If an
   administrator chose 0 hours, it doesn't count, and ends with its daemon after 15 minutes without work.
-- That limit is also for sandboxes that never sleep. There, it only ends the daemon, and the command
+- That limit is also for sandboxes that never sleep with time alone. There, it only ends the daemon, and the command
   with it. If someone uses the sandbox later, the daemon doesn't start again for that.
 - The server measures all of this, because the clock of a host may be wrong.
 - A session whose agent waits for a command shows as working, and says what it waits for. One where

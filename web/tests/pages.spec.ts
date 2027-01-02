@@ -3112,6 +3112,24 @@ test("Riley sets up a machine, works there and resets it", async () => {
   await others.getByRole("link", { name: "Session sandbox" }).first().click()
   await expect(riley.getByText("Goes to sleep only if another session of yours needs its place, after 2 minutes.")).toBeVisible()
   await riley.screenshot({ path: "test-results/separate-sandbox.png", fullPage: true })
+  await press(riley, "Keep running")
+  await riley.getByRole("menuitem", { name: "For 4 hours" }).click()
+  await expect(riley.getByText("Keeps running until")).toBeVisible()
+  await press(riley, "Let it sleep")
+  await expect(riley.getByRole("button", { name: "Keep running" })).toBeVisible()
+  // As the server says it once another session needed its place.
+  const separate = `**/api/sandboxes/${new URL(riley.url()).pathname.split("/").at(-1)}`
+  await riley.route(separate, async (route) => {
+    const response = await route.fetch()
+    const sleptBecause = "It went to sleep because “Shopping list” needed its place."
+    await route.fulfill({ response, json: { ...(await response.json()), state: "asleep", sleptBecause } })
+  })
+  await riley.reload()
+  await expect(
+    riley.getByText("It went to sleep because “Shopping list” needed its place. Its files are safe, and it wakes up once you use it."),
+  ).toBeVisible()
+  await riley.screenshot({ path: "test-results/made-room.png", fullPage: true })
+  await riley.unroute(separate)
   await riley.goBack()
   // Nobody can look into it while it is stopped, but starting it helps.
   await press(riley, "Stop Personal sandbox")

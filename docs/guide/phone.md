@@ -88,7 +88,7 @@ If one works for hours without you, such as because it goes round in circles, yo
 **If you already run as many sandboxes on a machine as you may,** an unused one of yours [goes to sleep](sessions.md#when-a-sandbox-goes-to-sleep) after
 2 minutes, and your prompt starts by itself. Don't delete the other session, because its files would go too.
 
-If it takes longer than 20 seconds, the answer says what is in the way. Answer or stop that other agent in its session, or open the
+If it takes longer than 20 seconds, the answer says once what is in the way at that moment. Answer or stop that other agent in its session, or open the
 address in the answer to stop a sandbox there. Files stay. A session whose sandbox went to sleep says so in the app with its next
 prompt, and before that only on its web page and in OpenCode on a computer.
 

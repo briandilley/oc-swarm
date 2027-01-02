@@ -80,8 +80,8 @@ Hosts need the newest worker for this. Agents on others get messages, but can't 
 
 ## Sleeping
 
-A personal sandbox where all agents are done can fall asleep in the middle of a plan, see
-[ADR 0045](0045-unused-sandboxes-sleep.md). A task that starts there, or a message to its agent, wakes it
+A sandbox where all agents are done can fall asleep in the middle of a plan, see
+[ADR 0045](0045-unused-sandboxes-sleep.md). One for a single task only does if its owner needs the place, also for another task of that plan. A task that starts there, or a message to its agent, wakes it
 up. Ending the plan doesn't.
 
 ## Ending

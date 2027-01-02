@@ -842,7 +842,9 @@ function Talk({ session }: { session: OpenSession }) {
           ) : session.offline ? null : problem ? (
             <Alert color="yellow">
               <Stack gap="sm">
-                <Text size="sm">{problem}</Text>
+                <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+                  {problem}
+                </Text>
                 {!bot && session.waits?.for === "share" && session.machineId && <InTheWay machine={session.machineId} />}
               </Stack>
             </Alert>

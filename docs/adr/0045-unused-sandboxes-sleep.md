@@ -142,5 +142,5 @@ session in it says that at once, and again with the next prompt.
 
 ## Separate sandboxes
 
-With time alone, they never sleep. They belong to one session each, and run until someone stops them or another session of their owner needs
+With time alone, they never sleep, except those of bots, which nobody could stop by hand. They belong to one session each, and run until someone stops them or another session of their owner needs
 the place. So their owner can keep them running for some hours too.

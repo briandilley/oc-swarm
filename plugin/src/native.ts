@@ -51,6 +51,7 @@ import {
   UNANSWERED,
   YOU_STOPPED,
 } from "./native-session.ts"
+import { canMakeRoom } from "./note.ts"
 import { fromPhone } from "./phone-files.ts"
 import { beginningOf, whileRead } from "./reading.ts"
 import { all, ask, begin, connectionsFor, look, pageOf, places, reach, refuseLate, send, SIGN_IN, upload } from "./remote.ts"
@@ -1827,7 +1828,7 @@ class Native {
       since = now.problem ? since || Date.now() : 0
       if (now.problem && !told && Date.now() - since > A_WHILE) {
         told = true
-        wait(now.waits?.for === "share" && page ? `${now.problem}\n${page}` : now.problem)
+        wait(page && canMakeRoom(now) ? `${now.problem}\n${page}` : now.problem)
       }
       // The conversation says so first. Only what came after the end of a turn has no end of its own.
       const rests = isDone && !now.stopping && !now.behind

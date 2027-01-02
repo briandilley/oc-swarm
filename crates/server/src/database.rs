@@ -88,3 +88,21 @@ impl Database {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn postgresql_compiles_none_of_our_queries() {
+        let postgres = std::env::var("TEST_POSTGRES")
+            .expect("run the tests with ./check, which starts PostgreSQL");
+        let url = format!("postgres://postgres:test@{postgres}/postgres");
+        let database = Database::new(url.parse().unwrap());
+        let jit: String = sqlx::query_scalar("SHOW jit")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(jit, "off");
+    }
+}

@@ -26,7 +26,7 @@ export function SandboxState({ sandbox, offline }: { sandbox: Sandbox; offline: 
   const { label, color, changing } = STATES[sandbox.state]
   const asleep =
     sandbox.state === "asleep"
-      ? `${sandbox.sleptBecause ?? "Nobody used it for a while."} Its files are safe, and your next prompt wakes it up.`
+      ? `${sandbox.sleptBecause ?? "Nobody used it for a while."} Its files are safe, and it wakes up once you use it.`
       : sandbox.sleptBecause
   const why = offline ? sandbox.stoppedBecause : sandbox.problem || sandbox.stoppedBecause || asleep
   return (
@@ -42,7 +42,7 @@ export function SandboxState({ sandbox, offline }: { sandbox: Sandbox; offline: 
         </Badge>
       )}
       {why && (
-        <Text size="sm" mt={4} maw={360}>
+        <Text size="sm" mt={4} maw={360} style={{ overflowWrap: "anywhere" }}>
           {why}
         </Text>
       )}

@@ -44,12 +44,13 @@ is removed like this.
 
 ### When a sandbox goes to sleep
 
-Your files stay, but programs in it end, such as a development server. Your next prompt wakes it up.
+Your files stay, but programs in it end, such as a development server. It wakes up with your next prompt, or once you open its files or a
+terminal.
 
 | Sandbox | Without use | If another session of yours needs its place |
 |---|---|---|
 | Yours that stays on a machine | Sleeps after 30 minutes, or what your administrator chose | Sleeps after 2 minutes |
-| **A new sandbox** for a single session | Never sleeps. It runs until you stop it | Sleeps after 2 minutes |
+| **A new sandbox** for a single session, or one that you added with **Create sandbox** | Never sleeps. It runs until you stop it | Sleeps after 2 minutes |
 
 **Why another session needs its place:** you can only run a certain number of sandboxes at once on a machine, at first a single one. If a
 prompt would need one more, the sandbox of yours that was unused the longest goes to sleep for it. Nobody else's does, and neither do those of
@@ -59,7 +60,8 @@ your [bots](bots.md).
 
 - an agent that works, or that waits for a command or for your answer, which counts for a day
 - a command that an agent left running in the background, for up to 8 hours
-- a terminal where you typed, or a preview or port that was in use, in the last 30 minutes
+- a terminal where you typed, or a preview or port that was in use, in the last 30 minutes, or what your administrator chose. A preview or
+  port alone does that for up to 8 hours
 - files on their way in or out
 - **Keep running** on the page of the sandbox, for as long as you choose there
 
@@ -69,7 +71,8 @@ Other programs don't, so choose **Keep running** if you need one for longer.
 next prompt there says it again, and it stays in the conversation.
 
 **If none of yours can go to sleep,** the prompt waits, and the session says what is in the way. Answer that agent or stop it, or stop a
-sandbox on the page of the session that waits. You don't have to delete anything.
+sandbox on the page of the session that waits. You don't have to delete anything. If only sandboxes of your [bots](bots.md) are in the
+way, there is nothing to stop there. They go to sleep after 30 minutes without use, or what your administrator chose.
 
 ## Start a session
 

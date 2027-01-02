@@ -601,7 +601,7 @@ function HostDetails({ host }: { host: HostWithDetails }) {
         <Divider />
         <Setting
           title={`Unused sandboxes sleep after ${host.idleMinutes} minutes`}
-          about={`This frees their place and ends what runs in them. Files stay, and the next prompt wakes them up. If another session of their owner needs the place, they sleep after 2 minutes, and sandboxes for a single session only then. ${
+          about={`This frees their place and ends what runs in them. Files stay, and the next prompt wakes them up. If another session of their owner needs the place, they sleep after 2 minutes. Sandboxes for a single session only sleep then, except those of bots. ${
             host.mostAwakeHours ? `People can keep theirs running for up to ${host.mostAwakeHours} hours.` : "People can't keep theirs running."
           }`}
         >

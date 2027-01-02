@@ -104,6 +104,11 @@ test("only one thing shows, and a lost connection comes first", () => {
     note({ ...share, waiting, waits: { for: "room" } }, { works: true })?.text,
     `${many} Esc twice takes your prompt back.`,
   )
+  // There is nothing to stop on these pages.
+  const bot = { id: "b", service: "Slack" } as unknown as NonNullable<OpenSession["bot"]>
+  assert.equal(note({ ...share, waiting, bot }, { works: true })?.text, `${many} Esc twice takes your prompt back.`)
+  const away = { ...share, waiting, offline: true, problem: "This machine is offline." }
+  assert.equal(note(away, { works: true })?.text, "This machine is offline. Esc twice takes your prompt back.")
   // A machine's script can take minutes, so its reason shows at once, with or without a prompt.
   const setup = "This machine is being set up. That can take several minutes."
   assert.equal(note({ state: "starting", problem: setup })?.text, setup)

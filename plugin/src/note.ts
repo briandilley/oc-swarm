@@ -44,6 +44,10 @@ export const isDisconnected = (now: OpenSession) => Boolean(now.needsConnection 
 export const canClone = (now: OpenSession | undefined) =>
   now?.state === "notCloned" && !now.endedBecause && !isDisconnected(now)
 
+/** Whether the page of a session lists what has its place, to stop it there. Not for a bot's, and not while its machine is
+ * offline, which is what its problem says then. */
+export const canMakeRoom = (now: OpenSession) => now.waits?.for === "share" && !now.offline && !now.bot
+
 export function noteOf(now: OpenSession | undefined, around: Around): Note | undefined {
   const { works, lost, stops, refused, slow, told, interrupted, lists, server } = around
   if (lost)
@@ -73,8 +77,7 @@ export function noteOf(now: OpenSession | undefined, around: Around): Note | und
   if (works && now.problem) {
     // It goes on by itself, or else the answer ends and says why.
     const end = now.waiting.length ? "Esc twice takes your prompt back." : "Esc twice stops the agent."
-    // There they can stop what has the place.
-    const page = now.waits?.for === "share" && !bot ? `\n${server}/sessions/${now.id}` : ""
+    const page = canMakeRoom(now) ? `\n${server}/sessions/${now.id}` : ""
     return { text: `${now.problem.replace(TAKE_BACK, "")} ${end}${page}` }
   }
   if (now.state === "cloning") return { text: "Cloning the repository…" }
