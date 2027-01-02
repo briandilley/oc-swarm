@@ -61,9 +61,9 @@ where
                         Poll::Ready(Some((_, Some(StreamCommand::SendFrame(frame))))) => {
                             this.pending_frames.push_back(frame.into());
                         }
-                        Poll::Ready(Some((id, Some(StreamCommand::CloseStream { ack })))) => {
+                        Poll::Ready(Some((id, Some(StreamCommand::CloseStream { flag })))) => {
                             this.pending_frames
-                                .push_back(Frame::close_stream(id, ack).into());
+                                .push_back(Frame::close_stream(id, flag).into());
                         }
                         Poll::Ready(Some((_, None))) => {}
                         Poll::Pending | Poll::Ready(None) => {
@@ -102,6 +102,7 @@ enum State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::Flag;
     use futures::future::poll_fn;
     use futures::FutureExt;
 
@@ -144,8 +145,8 @@ mod tests {
     fn pending_frames() {
         let frame_pending = Frame::data(StreamId::new(1), vec![2]).unwrap().into();
         let frame_data = Frame::data(StreamId::new(3), vec![4]).unwrap().into();
-        let frame_close = Frame::close_stream(StreamId::new(5), false).into();
-        let frame_close_ack = Frame::close_stream(StreamId::new(6), true).into();
+        let frame_close = Frame::close_stream(StreamId::new(5), Flag::None).into();
+        let frame_close_ack = Frame::close_stream(StreamId::new(6), Flag::Ack).into();
         let frame_term = Frame::term().into();
         fn encode(buf: &mut Vec<u8>, frame: &Frame<()>) {
             buf.extend_from_slice(&frame::header::encode(frame.header()));
@@ -175,11 +176,11 @@ mod tests {
         ));
         stream_receivers.push(receiver(
             &frame_close,
-            StreamCommand::CloseStream { ack: false },
+            StreamCommand::CloseStream { flag: Flag::None },
         ));
         stream_receivers.push(receiver(
             &frame_close_ack,
-            StreamCommand::CloseStream { ack: true },
+            StreamCommand::CloseStream { flag: Flag::Ack },
         ));
         let pending_frames = vec![frame_pending];
         let mut socket = Socket {

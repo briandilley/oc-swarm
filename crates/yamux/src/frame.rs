@@ -11,6 +11,7 @@
 pub mod header;
 mod io;
 
+use crate::connection::Flag;
 use futures::future::Either;
 use header::{Data, GoAway, Header, Ping, StreamId, WindowUpdate};
 use std::{convert::TryInto, num::TryFromIntError};
@@ -98,11 +99,13 @@ impl Frame<Data> {
         })
     }
 
-    pub fn close_stream(id: StreamId, ack: bool) -> Self {
+    pub(crate) fn close_stream(id: StreamId, flag: Flag) -> Self {
         let mut header = Header::data(id, 0);
         header.fin();
-        if ack {
-            header.ack()
+        match flag {
+            Flag::None => {}
+            Flag::Syn => header.syn(),
+            Flag::Ack => header.ack(),
         }
 
         Frame::new(header)

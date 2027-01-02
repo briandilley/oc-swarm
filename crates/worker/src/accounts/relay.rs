@@ -196,6 +196,23 @@ mod tests {
         soon(second.closed()).await;
     }
 
+    /// As from a program that connects to the helper and leaves again.
+    #[tokio::test]
+    async fn a_question_without_a_byte_ends_everywhere() {
+        let (here, there) = duplex(1024);
+        let relay = Relay::new(here);
+        let (inside, mut asked_inside, _work) = helper(there);
+        let (worker, mut asked, _worker_work) = worker(&relay);
+        for (from, asked) in [(&inside, &mut asked), (&worker, &mut asked_inside)] {
+            let mut asks = from.open().await.unwrap();
+            asks.shutdown().await.unwrap();
+            let mut question = soon(asked.recv()).await.unwrap();
+            assert_eq!(soon(question.read(&mut [0])).await.unwrap(), 0);
+            drop(question);
+            assert_eq!(soon(asks.read(&mut [0])).await.unwrap(), 0);
+        }
+    }
+
     #[tokio::test]
     async fn everybody_hears_that_the_helper_has_ended() {
         let (here, there) = duplex(1024);

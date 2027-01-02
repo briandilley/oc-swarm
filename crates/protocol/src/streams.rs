@@ -104,7 +104,7 @@ pub enum CantOpen {
 }
 
 impl Opener {
-    /// The other side learns of it with the first bytes written.
+    /// The other side learns of it with the first bytes written, or once it is closed.
     pub async fn open(&self) -> Result<Stream, CantOpen> {
         let place = self.places.clone().try_acquire_owned();
         let place = place.map_err(|_| CantOpen::Busy)?;
@@ -535,6 +535,36 @@ mod tests {
         assert_eq!(opener.open().await.err(), Some(CantOpen::Busy));
         drop(stuck);
         opener.open().await.unwrap();
+    }
+
+    /// As from a program that connects and leaves again. If the other side never heard of it, whoever opened
+    /// it would wait for an answer for ever, and keep the only place.
+    #[tokio::test]
+    async fn a_stream_without_a_byte_ends_on_both_sides() {
+        let (near, far) = duplex(1024);
+        let (opener, work) = connect(near, End::Near(1, 0), refuse);
+        tokio::spawn(work);
+        let (heard, mut all_heard) = mpsc::unbounded_channel();
+        let answer = move |mut stream: Stream| {
+            let heard = heard.clone();
+            async move {
+                let mut request = Vec::new();
+                stream.read_to_end(&mut request).await.unwrap();
+                heard.send(request).unwrap();
+                stream.write_all(b"nothing").await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        };
+        tokio::spawn(connect(far, End::Far(1, 0), answer).1);
+        for round in 0..20 {
+            let mut stream = opener.open().await.unwrap();
+            stream.shutdown().await.unwrap();
+            let mut said = Vec::new();
+            let ends = timeout(Duration::from_secs(3), stream.read_to_end(&mut said)).await;
+            assert!(ends.is_ok(), "round {round}");
+            assert_eq!(said, b"nothing");
+            assert_eq!(all_heard.recv().await, Some(Vec::new()));
+        }
     }
 
     /// Sends without end, and says once it can't any more.

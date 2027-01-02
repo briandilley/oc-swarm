@@ -452,14 +452,10 @@ impl AsyncWrite for Stream {
             .sender
             .poll_ready(cx)
             .map_err(|_| self.write_zero_err())?);
-        let ack = if self.flag == Flag::Ack {
-            self.flag = Flag::None;
-            true
-        } else {
-            false
-        };
+        // If nothing was sent before, this is also how the remote hears of the stream.
+        let flag = std::mem::replace(&mut self.flag, Flag::None);
         log::trace!("{}/{}: close", self.conn, self.id);
-        let cmd = StreamCommand::CloseStream { ack };
+        let cmd = StreamCommand::CloseStream { flag };
         self.sender
             .start_send(cmd)
             .map_err(|_| self.write_zero_err())?;

@@ -16,6 +16,7 @@ use tokio::{
     net::TcpListener,
     sync::watch,
     task::JoinSet,
+    time::Instant,
 };
 
 /// Answers every request with what it was sent.
@@ -200,4 +201,69 @@ async fn private_addresses_are_never_reached() {
         assert!(seen.starts_with("HTTP/1.1 403"), "{seen}");
         assert!(seen.contains("private networks"), "{seen}");
     }
+}
+
+/// Such as those that only look whether somebody answers.
+#[tokio::test]
+async fn programs_that_leave_early_give_their_places_back() {
+    let home = Home::new(|_| true).await;
+    let (port, _mirror) = mirror().await;
+    home.allow(false, &[&format!("127.0.0.1:{port}")]);
+    let get = format!("GET http://127.0.0.1:{port}/ HTTP/1.1\\r\\n");
+    let ask = format!("printf '{get}\\r\\n' | timeout 5 nc 127.0.0.1 3128 | head -n 1");
+    // Together far less than the 30 seconds after which the worker gives up on a request, because that also
+    // frees places.
+    const LONGEST: Duration = Duration::from_secs(10);
+    const WORKS: &str = "HTTP/1.1 200 OK";
+    let works = async |why: &str| {
+        let late = Instant::now() + LONGEST;
+        loop {
+            let said = home.run(&ask).await;
+            if said.trim_end() == WORKS {
+                return;
+            }
+            assert!(Instant::now() < late, "{why}: {said:?}");
+        }
+    };
+    works("at first").await;
+    // More than there are places, until nobody else gets one. If somebody from before still has a place for a
+    // moment, one more of the first is refused, and that place would stay free.
+    let come_and_leave = async |begins: &str| {
+        let late = Instant::now() + LONGEST;
+        let mut many = 140;
+        loop {
+            home.run(&format!(
+                "for n in $(seq {many}); do setsid sh -c '({begins}; exec sleep 300) | nc 127.0.0.1 3128' \
+                 > /dev/null 2>&1 < /dev/null & done; usleep 300000"
+            ))
+            .await;
+            let said = home.run(&ask).await;
+            if said.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < late, "there is still a place: {said:?}");
+            many = 20;
+        }
+        home.run("killall nc; killall sleep").await;
+    };
+    for begins in ["true", "printf CONN"] {
+        come_and_leave(begins).await;
+        works(&format!("after many that began with {begins:?}")).await;
+    }
+
+    // One that came before and is still sending. What ends the others doesn't find it by this name. Not
+    // above, because its own place is free after it.
+    home.run(&format!(
+        "cat > /tmp/slow.sh << 'END'
+(printf '{get}'; for n in $(seq 10); do printf \"X-$n: x\\r\\n\"; usleep 500000; done; printf '\\r\\n') \\
+  | busybox nc 127.0.0.1 3128 > /tmp/slow.part; mv /tmp/slow.part /tmp/slow
+END
+setsid sh /tmp/slow.sh > /dev/null 2>&1 < /dev/null &
+until netstat -tn | grep 3128 | grep -q ESTABLISHED; do usleep 50000; done"
+    ))
+    .await;
+    come_and_leave("true").await;
+    let slow =
+        "for n in $(seq 15); do [ -e /tmp/slow ] && break; sleep 1; done; head -n 1 /tmp/slow";
+    assert_eq!(home.run(slow).await.trim_end(), WORKS, "the slow one");
 }

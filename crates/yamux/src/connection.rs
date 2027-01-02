@@ -37,6 +37,7 @@ use std::collections::VecDeque;
 use std::task::{Context, Waker};
 use std::{fmt, sync::Arc, task::Poll};
 
+pub(crate) use stream::Flag;
 pub use stream::{Packet, Remote, State, Stream};
 
 /// Next connection identifier, used for debug logging.
@@ -318,7 +319,7 @@ pub(crate) enum StreamCommand {
     /// A new frame should be sent to the remote.
     SendFrame(Frame<Either<Data, WindowUpdate>>),
     /// Close a stream.
-    CloseStream { ack: bool },
+    CloseStream { flag: Flag },
 }
 
 /// Possible actions as a result of incoming frame handling.
@@ -451,10 +452,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Active<T> {
                         self.pending_write_frame.replace(frame.into());
                         continue;
                     }
-                    Poll::Ready(Some((id, Some(StreamCommand::CloseStream { ack })))) => {
+                    Poll::Ready(Some((id, Some(StreamCommand::CloseStream { flag })))) => {
                         log::trace!("{}/{}: sending close", self.id, id);
                         self.pending_write_frame
-                            .replace(Frame::close_stream(id, ack).into());
+                            .replace(Frame::close_stream(id, flag).into());
                         continue;
                     }
                     Poll::Ready(Some((id, None))) => {

@@ -17,8 +17,13 @@ The published one also has a `Cargo.lock`, which only counts for working on it b
 - **Slow readers:** in `src/connection/stream/flow_control.rs`, the sender also hears what was read if that is less than half a window, but only
   if it heard nothing for 10 seconds. That doesn't change how windows grow. See `a_slow_program_gets_all_of_a_long_answer` in
   `crates/server/src/web/sandbox_models.rs`.
+- **Streams without a byte:** in `src/connection/stream.rs`, `poll_close` also says that the stream is new, if nothing was sent on it before.
+  In the original, the other side ignores the end of a stream that it never heard of, and whoever reads the answer waits for ever. See
+  `a_stream_without_a_byte_ends_on_both_sides`.
 - **`Stream::remote`:** in `src/connection/stream.rs`, it tells that the other side is done before everything is read.
 
-The other side can be the original. It knows resets, and window updates of any size.
+The other side can be the original, which is in all workers and servers from before these changes. It knows resets, and window updates of any
+size. In its `on_data`, a first frame that is also the last one makes a new stream that is over, and the connection goes on. We tried that once
+with the original from crates.io on either side, with 100 such streams and 100 usual ones in turn.
 
 Nothing tells us about new versions of a copy, so look for them now and then.
