@@ -28,6 +28,7 @@ pub mod registry;
 pub mod second;
 pub mod slack;
 pub mod terminals;
+pub mod without_agents;
 pub mod worker;
 
 use std::{

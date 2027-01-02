@@ -3562,31 +3562,36 @@ async fn no_stop_waits_behind_a_prompt() {
     }
 }
 
-/// The server has sent the prompt when the stop comes, but the daemon hasn't taken it yet.
+/// The server has sent the prompt when the stop comes, but the daemon hasn't taken it yet. The same if the
+/// stop got lost before, and a device sends it again.
 #[tokio::test]
 async fn a_prompt_on_its_way_is_taken_back() {
     let daemon = usage::changed_daemon(LATE_PROMPTS);
     let folder = daemon.path().to_str().unwrap();
     let place = Place::with("", &[("SWARM_HELPER_DIR", folder)]).await;
     let session = place.start("say: Begun").await;
-    let begun = last_number(&turn(&place, &session, 0).await);
-    stop_on_its_way(&place, &session).await;
-    let entries = until(&place, &session, begun, |all| {
-        !of(all, "dropped").is_empty()
-    })
-    .await;
-    assert!(of(&entries, "started").is_empty(), "{entries:?}");
+    let mut begun = last_number(&turn(&place, &session, 0).await);
     let has_asked = || {
         let all = place.asked.all();
         all.iter().any(|(_, one)| one.to_string().contains("Not "))
     };
-    assert!(!has_asked());
+    for is_again in [false, true] {
+        stop_on_its_way(&place, &session, is_again.then_some(begun)).await;
+        let entries = until(&place, &session, begun, |all| {
+            !of(all, "dropped").is_empty()
+        })
+        .await;
+        assert!(of(&entries, "started").is_empty(), "{entries:?}");
+        assert_eq!(of(&entries, "dropped").len(), 1, "{entries:?}");
+        assert!(!has_asked());
 
-    // The agent never hears of it.
-    place.prompt(&session, "say: Straight on").await;
-    let entries = turn(&place, &session, last_number(&entries)).await;
-    assert_eq!(of(&entries, "text")[0]["text"], "Straight on");
-    assert!(!has_asked());
+        // The agent never hears of it.
+        place.prompt(&session, "say: Straight on").await;
+        let entries = turn(&place, &session, last_number(&entries)).await;
+        assert_eq!(of(&entries, "text")[0]["text"], "Straight on");
+        assert!(!has_asked());
+        begun = last_number(&entries);
+    }
 }
 
 /// An older daemon could take a prompt right when the stop comes. That still ends, as it always did.
@@ -3603,7 +3608,7 @@ async fn a_prompt_that_a_daemon_takes_after_the_stop_ends_too() {
     let session = place.start("say: Begun").await;
     let begun = last_number(&turn(&place, &session, 0).await);
     place.asked.hold(true);
-    stop_on_its_way(&place, &session).await;
+    stop_on_its_way(&place, &session, None).await;
     let asked = place.asked.all().len();
     place.asked.hold(false);
     sleep(Duration::from_secs(2)).await;
@@ -3613,18 +3618,32 @@ async fn a_prompt_that_a_daemon_takes_after_the_stop_ends_too() {
     all_stopped(&entries);
 }
 
-/// Stops a session while a prompt is on its way there. It arrives once the daemon has heard of the stop.
-async fn stop_on_its_way(place: &Place, session: &str) {
+/// Stops a session while a prompt is on its way there. It arrives once the daemon has heard of the stop. With
+/// the last entry that was `seen`, a device sends the stop again, and once more before the daemon is done.
+async fn stop_on_its_way(place: &Place, session: &str, seen: Option<i64>) {
     let late = Late::new(place, session).await;
+    let stopped = format!("/tmp/stopped-{}", id(session));
+    // From an earlier stop.
+    docker(&["exec", &late.daemon, "rm", "-f", &stopped]).await;
     let prompt = late.prompt("say: Not |this").await;
     let riley = &place.home.riley;
-    let stop = json!({ "lastPrompt": prompt });
-    done(riley.post(&format!("{session}/stop"), stop).await).await;
+    let path = format!("{session}/stop");
+    let stop = async |body: Value| done(riley.post(&path, body).await).await["late"].clone();
+    if let Some(seen) = seen {
+        let again = |prompts: &[Uuid]| {
+            let about = json!({ "seen": seen, "prompts": prompts });
+            json!({ "lastPrompt": prompts.first(), "ifNothingAfter": about })
+        };
+        // If someone else sent the prompt, that is newer than the stop, also before any agent has read it.
+        assert_eq!(stop(again(&[])).await, true);
+        assert_ne!(riley.json(session).await["state"], "idle");
+        assert_eq!(stop(again(&[prompt])).await, false);
+        assert_eq!(stop(again(&[prompt])).await, false);
+    } else {
+        assert_eq!(stop(json!({ "lastPrompt": prompt })).await, false);
+    }
     assert_eq!(riley.json(session).await["state"], "idle");
-    let heard = format!(
-        "until [ -e /tmp/stopped-{} ]; do sleep 0.1; done",
-        id(session)
-    );
+    let heard = format!("until [ -e {stopped} ]; do sleep 0.1; done");
     let heard = ["exec", &late.daemon, "sh", "-c", &heard];
     let heard = timeout(Duration::from_secs(10), docker(&heard)).await;
     assert!(heard.is_ok(), "the stop waits behind the prompt");

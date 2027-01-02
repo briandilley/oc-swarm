@@ -9,6 +9,7 @@ use support::{
         set_access, set_up, sign_in_device,
     },
     home::{Home, id},
+    without_agents::WithoutAgents,
     worker::add_host,
 };
 use tokio::time::{Duration, timeout};
@@ -680,8 +681,7 @@ async fn a_device_adds_an_ai_connection_once() {
 /// Everything else about sessions is the same as in the web pages.
 #[tokio::test]
 async fn a_device_works_only_with_its_owners_sessions() {
-    let home = Home::new().await;
-    home.use_image("alpine:3.20").await;
+    let home = WithoutAgents::new().await;
     // Alex manages the machine, but may not use it.
     let theirs = connect_ai(&home.alex, "Alex's").await;
     let connection = connect_ai(&home.riley, "Work").await;
@@ -739,7 +739,7 @@ async fn a_device_works_only_with_its_owners_sessions() {
     let shown = home.riley.json(&session).await;
     assert_eq!(shown["waiting"].as_array().unwrap().len(), 2);
 
-    // The agent never starts here, so this asks in its place.
+    // There is no agent here, so this asks in its place.
     let ask = |question: &str| {
         let (session, question) = (id(&session).to_owned(), question.to_owned());
         let database = &home.database;
@@ -814,8 +814,7 @@ async fn a_device_works_only_with_its_owners_sessions() {
 /// A device that lost the connection while it sent something can't know whether that arrived.
 #[tokio::test]
 async fn a_prompt_that_is_sent_again_counts_once() {
-    let home = Home::new().await;
-    home.use_image("alpine:3.20").await;
+    let home = WithoutAgents::new().await;
     let connection = connect_ai(&home.riley, "Work").await;
     let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
     set_access(
@@ -917,8 +916,7 @@ async fn a_prompt_that_is_sent_again_counts_once() {
 /// Someone stops an agent while their device is still sending a prompt.
 #[tokio::test]
 async fn a_stopped_prompt_starts_nothing_when_it_arrives() {
-    let home = Home::new().await;
-    home.use_image("alpine:3.20").await;
+    let home = WithoutAgents::new().await;
     let connection = connect_ai(&home.riley, "Work").await;
     let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
     let other = Device::signed_in(&home.server, &home.alex, "Alex's laptop").await;
@@ -1008,11 +1006,11 @@ async fn a_stopped_prompt_starts_nothing_when_it_arrives() {
     );
 }
 
-/// A stop got lost with the connection, and the device sends it once more. No agent runs here, so all prompts wait.
+/// A stop got lost with the connection, and the device sends it once more. All prompts wait, see
+/// [`WithoutAgents`].
 #[tokio::test]
 async fn a_repeated_stop_leaves_what_came_after_it() {
-    let home = Home::new().await;
-    home.use_image("alpine:3.20").await;
+    let home = WithoutAgents::new().await;
     let connection = connect_ai(&home.riley, "Work").await;
     let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
     let phone = Device::signed_in(&home.server, &home.riley, "Riley's phone").await;
@@ -1124,8 +1122,7 @@ async fn sandbox_of(by: &Browser, session: &str) -> String {
 
 #[tokio::test]
 async fn a_device_sends_files_only_for_its_owners_prompts() {
-    let home = Home::new().await;
-    home.use_image("alpine:3.20").await;
+    let home = WithoutAgents::new().await;
     let connection = connect_ai(&home.riley, "Work").await;
     let laptop = Device::signed_in(&home.server, &home.riley, "Riley's laptop").await;
     let other = Device::signed_in(&home.server, &home.alex, "Alex's laptop").await;
