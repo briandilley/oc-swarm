@@ -185,7 +185,9 @@ using OpenCode on personal computers and a shared pool of machines. See the
 - Put a personal sandbox to sleep once nobody has used it for as long as an
   administrator chose for its host, 30 minutes by default. Its files stay, and the
   next prompt wakes it up. Work in progress and an owner's own choice to keep it
-  running prevent that. See [ADR 0045](adr/0045-unused-sandboxes-sleep.md).
+  running prevent that. If a prompt waits only for its owner's own share, put an
+  unused sandbox of theirs to sleep after two minutes, whichever kind it is.
+  See [ADR 0045](adr/0045-unused-sandboxes-sleep.md).
 - If a host worker loses contact with the platform, block new launches
   immediately. Stop work locally once the host's outage limit has passed
   since the last successful authorization check, even if the host still has

@@ -83,6 +83,15 @@ yet what that means, they ask first.
 
 If one works for hours without you, such as because it goes round in circles, your phone [can tell you](#notifications).
 
+## If a prompt waits
+
+**If you already run as many sandboxes on a machine as you may,** an unused one of yours [goes to sleep](sessions.md#when-a-sandbox-goes-to-sleep) after
+2 minutes, and your prompt starts by itself. Don't delete the other session, because its files would go too.
+
+If it takes longer than 20 seconds, the answer says what is in the way. Answer or stop that other agent in its session, or open the
+address in the answer to stop a sandbox there. Files stay. A session whose sandbox went to sleep says so in the app with its next
+prompt, and before that only on its web page and in OpenCode on a computer.
+
 ## Files
 
 **Send videos, PDFs and other files with a prompt**, with the plus button of the app. They arrive in the folder of the session, just like

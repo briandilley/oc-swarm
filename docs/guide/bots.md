@@ -355,7 +355,8 @@ the rest at once. To leave a channel out, open its settings in Discord, choose t
 
 - **Its sandboxes count toward your own limits** on the machine, like the ones of your other agents. If there is no room, a thread waits for its turn.
 - **A bot that works takes about 1 GB of memory** on the host for its agents, besides its sandboxes. After 15 minutes without work, it takes none.
-- **A sandbox that nobody uses** [goes to sleep](sessions.md), and the next message wakes it up. After 7 days without use, it is deleted with its files.
+- **A sandbox that nobody uses** [goes to sleep](sessions.md#when-a-sandbox-goes-to-sleep) after 30 minutes, and the next message wakes it up. Your own prompts never have it sleep
+  sooner, and its messages never have one of yours sleep. After 7 days without use, it is deleted with its files.
   The bot says so in the thread a day before. If someone writes there later, a new agent reads the thread and starts again. After 90 more days, that needs another mention.
 - You can have up to 20 bots.
 

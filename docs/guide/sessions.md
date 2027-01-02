@@ -29,9 +29,7 @@ and change the files of your other sessions there, and use everything you signed
 that you don't trust, choose **A new sandbox** when you start the session. Nobody else can use
 your sandboxes.
 
-**An unused sandbox goes to sleep** after a while, and your next prompt wakes it up. Files stay, but programs in it end. The
-conversation then says that the sandbox was asleep, and names the programs that ended. If you need one for longer, choose
-**Keep running** on the page of the sandbox.
+**An unused sandbox [goes to sleep](#when-a-sandbox-goes-to-sleep),** and your next prompt wakes it up. Files stay, but programs in it end.
 
 **Reset** replaces your sandbox with a new, empty one. The page first lists the sessions that
 work in it and what they haven't committed or pushed. It doesn't list files that Git ignores,
@@ -43,6 +41,35 @@ machine, reset your sandbox.
 that you set up needs your Claude logins there, it also offers to sign you out.
 If you added more sandboxes on that machine, **Delete** is next to each instead, and the last one
 is removed like this.
+
+### When a sandbox goes to sleep
+
+Your files stay, but programs in it end, such as a development server. Your next prompt wakes it up.
+
+| Sandbox | Without use | If another session of yours needs its place |
+|---|---|---|
+| Yours that stays on a machine | Sleeps after 30 minutes, or what your administrator chose | Sleeps after 2 minutes |
+| **A new sandbox** for a single session | Never sleeps. It runs until you stop it | Sleeps after 2 minutes |
+
+**Why another session needs its place:** you can only run a certain number of sandboxes at once on a machine, at first a single one. If a
+prompt would need one more, the sandbox of yours that was unused the longest goes to sleep for it. Nobody else's does, and neither do those of
+your [bots](bots.md).
+
+**These keep a sandbox awake:**
+
+- an agent that works, or that waits for a command or for your answer, which counts for a day
+- a command that an agent left running in the background, for up to 8 hours
+- a terminal where you typed, or a preview or port that was in use, in the last 30 minutes
+- files on their way in or out
+- **Keep running** on the page of the sandbox, for as long as you choose there
+
+Other programs don't, so choose **Keep running** if you need one for longer.
+
+**The session says what happened** as soon as its sandbox sleeps: which other session needed the place, and which programs ended. Your
+next prompt there says it again, and it stays in the conversation.
+
+**If none of yours can go to sleep,** the prompt waits, and the session says what is in the way. Answer that agent or stop it, or stop a
+sandbox on the page of the session that waits. You don't have to delete anything.
 
 ## Start a session
 

@@ -1,4 +1,4 @@
-# Unused personal sandboxes sleep
+# Unused sandboxes sleep
 
 People may run only as many sandboxes as their share says, and most of the time nobody uses them. So
 a personal sandbox that nobody used for a while goes to sleep: the server stops it, its files stay,
@@ -71,8 +71,8 @@ and older ones work too. Only the server remembers that it sleeps, until it runs
   that reason. It doesn't wake up by itself when they have access again.
 - An outage or a restore leaves it asleep, because nothing in it was interrupted.
 - Waking up needs a place, like any start. On a full host, a prompt waits as
-  [ADR 0036](0036-give-each-person-a-share-of-a-machine.md) says. Nobody is put to sleep sooner because
-  others wait.
+  [ADR 0036](0036-give-each-person-a-share-of-a-machine.md) says. Nobody's sandbox is put to sleep sooner because
+  other people wait.
 
 ## People wake it too
 
@@ -115,7 +115,32 @@ The agent daemon isn't in the sandbox. It stops by itself after 15 minutes witho
 that [keep it](0050-agents-wait-for-commands-in-the-background.md), and saves its
 logins first, see [ADR 0033](0033-chatgpt-plans-are-each-persons-own-decision.md).
 
-## What doesn't sleep
+## Sooner, if their owner needs the place
 
-Separate sandboxes run until someone stops them, as before. They belong to one session each, and
-would need the same later.
+By default, people run one sandbox at a time on a machine. So a prompt for another session waited for
+half an hour because of one that nobody used, and on a phone the quickest way out was to delete that session with
+all its files. Now the server puts one to sleep as soon as a prompt waits only for its owner's own share.
+
+- **The one that was unused the longest,** of the same person on the same machine, after two minutes without use. That
+  is a fixed time. It can't be much shorter: what goes on for long, such as a download, only says so about once a minute.
+- **What keeps a sandbox awake counts as above.** Terminals and opened ports count for the host's usual time after
+  their last use. If everything open counted, a forgotten terminal would hold the place for a day.
+- **As many as the prompt needs,** which is more than one only after an administrator lowered the share.
+- **Only if that really helps.** The server changes the sandbox, works out the line again in the same change, and takes it back if the
+  prompt still couldn't start, such as on a full machine. So nobody loses programs for nothing, and two prompts at once put no more
+  to sleep than they need.
+- **Not for a full machine.** The place could go to someone else who has waited longer.
+- **Not between bots and their owners,** although they share their places. A message in Slack shouldn't end someone's
+  development server, and nobody who reads a bot's thread should learn what its owner works on.
+- **Only a prompt does this.** Looking at files and the button that starts a sandbox still say that there is no place.
+
+Two sessions with prompts take turns then. Each change comes after the work of one and two minutes of rest, and nothing at work
+is interrupted. The price is that whoever thinks for longer about their next prompt finds their sandbox asleep.
+
+Since this can end a development server because of a prompt elsewhere, the sandbox remembers which session needed its place. The
+session in it says that at once, and again with the next prompt.
+
+## Separate sandboxes
+
+With time alone, they never sleep. They belong to one session each, and run until someone stops them or another session of their owner needs
+the place. So their owner can keep them running for some hours too.

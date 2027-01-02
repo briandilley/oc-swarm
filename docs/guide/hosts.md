@@ -287,8 +287,12 @@ Some things to know about the normal network:
 A personal sandbox that nobody used for 30 minutes stops by itself, so that its place is free. Its
 files stay, and the next prompt wakes it up. So do looking at its files, running a command and
 opening a terminal. Sleeping ends programs in it, such as a development server. Whoever needs one
-for longer chooses "Keep running" on the page of the sandbox, for up to 8 hours. An open preview or
-port keeps it awake for that long too. You can change both times on the page of the host.
+for longer chooses "Keep running" on the page of the sandbox, for up to 8 hours. A preview or port
+in use keeps it awake for that long too. You can change both times on the page of the host.
+
+A sandbox for a single session doesn't stop by itself after that time. But if its owner already runs as many
+sandboxes as they may and sends a prompt that needs one more, an unused one of theirs goes to sleep after
+2 minutes, whichever kind it is. That time is fixed. See [when a sandbox goes to sleep](sessions.md#when-a-sandbox-goes-to-sleep).
 
 ## After the computer restarts
 

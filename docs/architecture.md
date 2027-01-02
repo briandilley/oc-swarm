@@ -243,7 +243,8 @@ flowchart TB
 - Starting a session or a prompt starts a stopped sandbox. If two do that at once, the second
   finds it starting.
 - A personal sandbox that nobody uses for a while goes to sleep. The server stops it like its owner
-  would, and remembers that it only sleeps. See [ADR 0045](adr/0045-unused-sandboxes-sleep.md).
+  would, and remembers that it only sleeps. If a prompt waits only for its owner's own share, any unused
+  sandbox of theirs there sleeps much sooner. See [ADR 0045](adr/0045-unused-sandboxes-sleep.md).
 - To reset, the server ends the work of all sessions in the sandbox, has the worker delete it
   and creates a new one, all in one change. A session that started since the page showed the
   list makes the server refuse, so that nobody loses work they weren't shown.
@@ -1235,7 +1236,7 @@ server, `daemon_protocol` in the database says what a person's daemon on a host 
 - [Only Claude's sign-in runs next to a daemon](adr/0037-only-claudes-sign-in-runs-next-to-a-daemon.md)
 - [The server starts the agents of a plan, after one approval](adr/0051-the-server-starts-the-agents-of-a-plan.md)
 - [Hosts bring back sessions that are newer than a backup](adr/0044-hosts-bring-back-newer-sessions.md)
-- [Unused personal sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
+- [Unused sandboxes sleep](adr/0045-unused-sandboxes-sleep.md)
 - [A bot belongs to a person](adr/0079-a-bot-belongs-to-a-person.md)
 - [Threads answer what the agents of a bot ask](adr/0080-threads-answer-what-the-agents-of-a-bot-ask.md)
 - [The server passes on Git for bots](adr/0081-the-server-passes-on-git-for-bots.md)

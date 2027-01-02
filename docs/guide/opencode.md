@@ -109,8 +109,12 @@ other devices show both prompts, and that line.
 **Nothing in such a session runs on your computer,** and the agent can't see your local files. So `!` commands, `@` and your own commands
 are refused there, and OpenCode says so. To name a file on the machine, write its path without the `@`.
 
-**Your sandbox may be asleep.** Your next prompt wakes it up. The line above the prompt names the programs that ended. The answer to
-that prompt names them too, and they stay in the conversation.
+**Your sandbox may be asleep.** Your next prompt wakes it up. The line above the prompt names the programs that ended, and the other session if that
+[needed its place](sessions.md#when-a-sandbox-goes-to-sleep). The answer to that prompt says it too, and it stays in the conversation.
+
+**A prompt may have to wait for a place,** if you already run as many sandboxes on the machine as you may. An unused one of yours then goes to sleep
+after 2 minutes, and the prompt starts by itself. If none can, the line above the prompt says what is in the way, such as another agent at
+work. Answer it or stop it in its session, or open the address below that line to stop a sandbox. Files stay.
 
 **Commands in the background,** such as a long build or a development server, are named above the prompt. Once one ends, what the
 agent does next appears by itself. Esc only stops an agent at work, and also ends what runs in the background. `/swarm-stop` works in

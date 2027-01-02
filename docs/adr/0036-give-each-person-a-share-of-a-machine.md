@@ -36,7 +36,8 @@ would have to try again and again, and whoever tries most often would win.
   sandboxes have the same size. On another machine of the same host, a smaller sandbox may start
   while a larger one waits. After half an hour that ends too, so that the larger one gets its
   turn.
-- Someone who waits for their own share holds up nobody else.
+- Someone who waits for their own share holds up nobody else. An unused sandbox of theirs
+  [goes to sleep](0045-unused-sandboxes-sleep.md#sooner-if-their-owner-needs-the-place) for them.
 - A prompt waits for a day at most. Then it is taken back, stays readable, and the session says
   so. An agent that starts days later would spend its owner's money when nobody expects it.
 - Nothing goes on that someone stopped. Stopping the session or its sandbox, losing access and
@@ -85,8 +86,7 @@ for the daemon and 130 MB for each of them.
 
 ## Consequences
 
-- With one running place, a person has to stop their personal sandbox before the separate one
-  can start, and the other way round.
+- With one running place, the personal sandbox and a separate one take turns.
 - A lower number never stops or deletes anything. It only blocks new sandboxes, and starting
   more than the number. Whoever has more slots than their share can still stop and start what
   they have.

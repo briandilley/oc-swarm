@@ -21,7 +21,7 @@ there stop.
 
 **Everyone gets a fair part.** On a machine's page, under **Limits**, you choose how many sandboxes there can be, how many each person can have and
 run at once, and how many agents can work in one sandbox. For single people, you can choose other numbers. If there is no
-room, prompts wait for their turn.
+room, prompts wait for their turn. If only their own number is in the way, an unused sandbox of theirs [goes to sleep](sessions.md#when-a-sandbox-goes-to-sleep) for it.
 
 ## Let someone have bots
 
