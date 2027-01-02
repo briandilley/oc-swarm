@@ -6,12 +6,13 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { after, afterEach, before, test } from "node:test"
+import { after, afterEach, before, test, type TestContext } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import { versionsWith } from "../src/about.ts"
+import { misses } from "../src/missed.ts"
 import { Registry } from "./registry.ts"
-import { Computer } from "./terminal.ts"
+import { Computer, type Terminal } from "./terminal.ts"
 
 const COMMIT = "a".repeat(40)
 const packed = mkdtempSync(join(tmpdir(), "oc-swarm-packed-"))
@@ -40,17 +41,43 @@ async function knows(version: string) {
 }
 /** Starts OpenCode's service again, as after someone turned on the computer. */
 const restarts = () => laptop.shellIn("project", "opencode service restart")
+/** Opens OpenCode after `opencode plugin add`. On Linux, it can miss the change of its settings. Only then, this does what
+ * `/swarm-details` and the guide say, and the version has to be there after that. */
+async function opensWith(version: string, plugin: string, context: TestContext): Promise<Terminal> {
+  const terminal = await laptop.opencode()
+  try {
+    await lists(version)
+    return terminal
+  } catch (error) {
+    if (!(await misses(asked as never, join(laptop.home, "project"), plugin))) throw error
+    context.diagnostic(`OpenCode missed the change of its settings. ${await laptop.whyNot()}`)
+  }
+  await terminal.close()
+  await laptop.shellIn("project", "opencode reload")
+  const again = await laptop.opencode()
+  await lists(version)
+  return again
+}
+type Where = { location: { directory: string } }
+const ask = (what: string) => async (where: Where) =>
+  JSON.parse(await laptop.shellIn("project", `opencode api ${what} --param 'location[directory]=${where.location.directory}'`))
+/** The part of OpenCode's client that `misses` uses. */
+const asked = { plugin: { list: ask("plugin.list") }, config: { get: ask("config.get") } }
 
 before(async () => {
   registry = await Registry.start()
-  laptop = await Computer.start({ npm_config_registry: `${registry.url}/` })
+  // For its log, which is kept if something fails.
+  laptop = await Computer.start({ npm_config_registry: `${registry.url}/`, OPENCODE_LOG_LEVEL: "DEBUG" })
 })
 after(async () => {
   await laptop?.stop()
   registry?.stop()
   rmSync(packed, { recursive: true, force: true })
 })
-afterEach(() => laptop.reset())
+afterEach(async (context) => {
+  if ("error" in context && context.error) console.log(await laptop.whyNot())
+  await laptop.reset()
+})
 
 test("the package has only what the plugin needs, and nothing in it runs by itself", () => {
   const file = pack("0.0.1")
@@ -90,23 +117,24 @@ test("one short command installs the plugin from npm, and it goes from betas to 
   assert.deepEqual(await plugins(), ["oc-swarm@latest"])
 })
 
-test("without a tag, or with the one for betas, OpenCode asks first, and each command takes the place of the last one", async () => {
+test("without a tag, or with the one for betas, OpenCode asks first, and each command takes the place of the last one", async (context) => {
   await laptop.configure({ plugins: [] })
   registry.add(pack("0.2.0"), "latest")
   registry.add(pack("0.3.0-beta.1"), "beta")
   await laptop.shellIn("project", "opencode plugin add oc-swarm")
   await laptop.shellIn("project", "opencode plugin add oc-swarm@beta")
   assert.deepEqual(await plugins(), ["oc-swarm@beta"])
-  let terminal = await laptop.opencode()
-  await lists("0.3.0-beta.1")
+  let terminal = await opensWith("0.3.0-beta.1", "oc-swarm@beta", context)
   await terminal.close()
 
   registry.add(pack("0.3.0-beta.2"), "beta")
   await restarts()
   terminal = await laptop.opencode()
   await terminal.command("/plugins")
-  await terminal.shows(/TUI oc-swarm Server oc-swarm/)
-  await terminal.type("\x1b[B")
+  await terminal.shows(/TUI oc-swarm Server oc-swarm .*update available/)
+  // The mark is under Server already if the list opened before OpenCode had loaded the part under TUI.
+  const [, mark] = await terminal.shows(/update available.* (disable enter|update ctrl\+u)/)
+  if (mark === "disable enter") await terminal.type("\x1b[B")
   await terminal.shows(/update available.* update ctrl\+u/)
   await lists("0.3.0-beta.1")
   await terminal.control("u")
@@ -117,17 +145,16 @@ test("without a tag, or with the one for betas, OpenCode asks first, and each co
   // What /swarm-details says for a server with that version.
   await laptop.shellIn("project", "opencode plugin add oc-swarm@0.2.0")
   assert.deepEqual(await plugins(), ["oc-swarm@0.2.0"])
-  terminal = await laptop.opencode()
-  await lists("0.2.0")
+  terminal = await opensWith("0.2.0", "oc-swarm@0.2.0", context)
   await terminal.close()
 })
 
-test("with the plugin from npm and from somewhere else too, only the first one runs, and OpenCode says so", async () => {
+test("with the plugin from npm and from somewhere else too, only the first one runs, and OpenCode says so", async (context) => {
   registry.add(pack("0.4.0"), "latest")
   await laptop.configure()
   await laptop.shellIn("project", "opencode plugin add oc-swarm@latest")
   assert.deepEqual(await plugins(), [join(laptop.home, "plugin"), "oc-swarm@latest"])
-  const terminal = await laptop.opencode()
+  const terminal = await opensWith("0.4.0", "oc-swarm@latest", context)
   await terminal.shows("1 plugin failed")
   await terminal.type("/swarm-sign")
   await terminal.shows("End this device's access to the swarm")

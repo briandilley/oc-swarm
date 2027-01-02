@@ -202,7 +202,7 @@ export class Computer {
 
   /** What may have kept OpenCode from starting, or from loading a plugin. Its log, which its service writes to too, is
    * kept with the screens. */
-  private async whyNot() {
+  async whyNot() {
     const log = await readFile(join(this.home, ".local/share/opencode/log/opencode.log"), "utf8").catch(() => "")
     const kept = join(captures, `opencode-${Date.now()}.log`)
     await mkdir(captures, { recursive: true })
