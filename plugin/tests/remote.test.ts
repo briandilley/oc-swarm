@@ -4494,6 +4494,56 @@ async function fallsAsleep(remote: string) {
   })
 }
 
+test("a prompt puts an unused sandbox of its person to sleep, and both sessions say so", async () => {
+  const session = await onMachine()
+  await session.send("$ sleep 98765 >/dev/null 2>&1 &")
+  await allow(session)
+  await session.ends(/^Agent: \[shell/)
+  const remote = await session.remote()
+  const { sandboxId } = await alex("GET", `/sessions/${remote}`)
+  const [{ id: host }] = await alex("GET", "/hosts")
+  const share = (personRunning: number) =>
+    alex("PATCH", `/hosts/${host}/machines/${machine}`, { shares: { ...swarm.shares, personRunning } })
+  /** As if nobody had done anything for three minutes. */
+  const rest = () =>
+    swarm.database(`UPDATE sandboxes SET used_at = used_at - interval '3 minutes';
+      UPDATE sessions SET active_at = active_at - interval '3 minutes'`)
+  const all = (await alex("GET", `/machines/${machine}/sandboxes`)) as { id: string; state: string }[]
+  for (const { id, state } of all)
+    if (id !== sandboxId && state === "running") await alex("PATCH", `/sandboxes/${id}`, { running: false })
+  await share(1)
+  try {
+    // In a sandbox of its own. The one from before was used a moment ago.
+    const needs = await startOf(alex, "Needs a place")
+    const other = await onMachine({ metadata: { swarm: { remote: needs, machine } } })
+    assert.equal((await api("POST", `/rpc/oc-swarm/follow${inFolder()}`, { input: { session: other.id } })).status, 200)
+    const terminal = await laptop.opencode("project", "--session", other.id)
+    const many = "You already run as many sandboxes on this machine as you may\\. The one of .* goes to sleep once nobody has used it"
+    await terminal.shows(new RegExp(`${many}.* Esc twice takes your prompt back\\..*/sessions/`))
+    await terminal.capture("native-waits-for-share")
+    // Other apps only show the answer.
+    await until("the reason", async () => (await other.story()).at(-1)!.startsWith("Agent: You already run"))
+    assert.ok((await other.story()).at(-1)!.endsWith(`/sessions/${needs}`), (await other.story()).at(-1))
+    rest()
+    await other.ends(/^Agent: .*Needs a place$/s)
+    await terminal.hides("Esc twice")
+    await terminal.close()
+
+    const because = "(?:“[^”]+”|another session of yours) needed its place\\."
+    const ended = "These ended when it fell asleep: .*sleep"
+    const asleep = await laptop.opencode("project", "--session", session.id)
+    await asleep.shows(new RegExp(`Your sandbox is asleep because ${because} Its files are safe\\..* ${ended}`))
+    await asleep.capture("native-made-room")
+    await asleep.close()
+    await session.send("My turn")
+    await until("the wait", async () => (await alex("GET", `/sessions/${remote}`)).waits)
+    rest()
+    await session.ends(new RegExp(`^Agent: Your sandbox was asleep\\..* It went to sleep because ${because} ${ended}.*My turn$`, "s"))
+  } finally {
+    await share(swarm.shares.personRunning)
+  }
+})
+
 test("the answer to a prompt that wakes a sandbox up says so, and what ended there", async () => {
   const session = await onMachine()
   await session.send("$ sleep 98765 >/dev/null 2>&1 &")

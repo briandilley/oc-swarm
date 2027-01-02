@@ -92,6 +92,18 @@ test("only one thing shows, and a lost connection comes first", () => {
     note({ state: "starting" }, { works: true, slow: true })?.text,
     "Getting the agent and its sandbox ready…",
   )
+  // People can stop what has the place on the page of the session.
+  const many = "You already run as many sandboxes on this machine as you may."
+  const share = { id: "one", state: "starting", problem: `${many} To take it back, stop the session.`, waits: { for: "share" } } as const
+  const waiting = [{}] as never
+  assert.equal(
+    note({ ...share, waiting }, { works: true })?.text,
+    `${many} Esc twice takes your prompt back.\nhttps://swarm.test/sessions/one`,
+  )
+  assert.equal(
+    note({ ...share, waiting, waits: { for: "room" } }, { works: true })?.text,
+    `${many} Esc twice takes your prompt back.`,
+  )
   // A machine's script can take minutes, so its reason shows at once, with or without a prompt.
   const setup = "This machine is being set up. That can take several minutes."
   assert.equal(note({ state: "starting", problem: setup })?.text, setup)

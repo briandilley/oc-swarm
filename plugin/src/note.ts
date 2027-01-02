@@ -73,7 +73,9 @@ export function noteOf(now: OpenSession | undefined, around: Around): Note | und
   if (works && now.problem) {
     // It goes on by itself, or else the answer ends and says why.
     const end = now.waiting.length ? "Esc twice takes your prompt back." : "Esc twice stops the agent."
-    return { text: `${now.problem.replace(TAKE_BACK, "")} ${end}` }
+    // There they can stop what has the place.
+    const page = now.waits?.for === "share" && !bot ? `\n${server}/sessions/${now.id}` : ""
+    return { text: `${now.problem.replace(TAKE_BACK, "")} ${end}${page}` }
   }
   if (now.state === "cloning") return { text: "Cloning the repository…" }
   // Such as that a machine is being set up, which can take minutes.

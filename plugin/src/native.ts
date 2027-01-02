@@ -1765,7 +1765,7 @@ class Native {
     }
     // This is no answer of the agent.
     const wait = (why: string) => say(out, why, "waits")
-    void this.notice(bound.remote, AbortSignal.any([over.signal, signal]), end, wait).catch(() => {})
+    void this.notice(bound.remote, AbortSignal.any([over.signal, signal]), end, wait, page).catch(() => {})
     // Only for this answer. What arrives for another one says nothing about a request that fails here.
     const link = new Link(() => {})
     const clock = new AbortController()
@@ -1803,13 +1803,15 @@ class Native {
   /**
    * Looks for what isn't part of the conversation. `end` hears that the agent can't go on until somebody does
    * something, or without a problem that it is done. `wait` hears once what it waits for, if that takes a while. It
-   * goes on by itself then. OpenCode's terminal says so at once, above the prompt, but other apps can't.
+   * goes on by itself then. OpenCode's terminal says so at once, above the prompt, but other apps can't. On the `page`
+   * of the session, the person can stop what has its place.
    */
   private async notice(
     remote: string,
     left: AbortSignal,
     end: (problem?: Error) => Promise<void>,
     wait: (why: string) => void,
+    page: string | undefined,
   ) {
     let rested = false
     let since = 0
@@ -1825,7 +1827,7 @@ class Native {
       since = now.problem ? since || Date.now() : 0
       if (now.problem && !told && Date.now() - since > A_WHILE) {
         told = true
-        wait(now.problem)
+        wait(now.waits?.for === "share" && page ? `${now.problem}\n${page}` : now.problem)
       }
       // The conversation says so first. Only what came after the end of a turn has no end of its own.
       const rests = isDone && !now.stopping && !now.behind
