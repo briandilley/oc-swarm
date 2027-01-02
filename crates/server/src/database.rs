@@ -57,6 +57,14 @@ impl Database {
         Self {
             pool: PgPoolOptions::new()
                 .acquire_timeout(Duration::from_secs(5))
+                .after_connect(|connection, _| {
+                    Box::pin(async move {
+                        // PostgreSQL would compile a query first if it expects much work, also from parts that
+                        // it then skips. For a list of sessions, that took several times as long as the query.
+                        sqlx::query("SET jit = off").execute(connection).await?;
+                        Ok(())
+                    })
+                })
                 .connect_lazy_with(options),
             prepared: Arc::default(),
         }
