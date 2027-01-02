@@ -106,8 +106,9 @@ const LONGEST_REST = 20_000
 
 /** A prompt with the ID that this device gave it, and its entry in the conversation once that is known. It has no text
  * here if it is from before OpenCode started. With `refused`, it never left, and this says why. With `stopped`, the
- * person stopped it before this knew that it arrived, and nothing sends it any more. */
-type Sent = { id: string; text?: string; entry?: string; refused?: string; stopped?: true }
+ * person stopped it before this knew that it arrived, and nothing sends it any more. With `taken`, OpenCode took it back
+ * and its agent doesn't know that yet. That is false once there is nothing to tell. */
+type Sent = { id: string; text?: string; entry?: string; refused?: string; stopped?: true; taken?: boolean }
 /** What the plugin notes at a prompt: why it can't be sent, its entry if it came from elsewhere, or its files. With
  * `goesOn`, it isn't a prompt, and only has this session show what the agent does by itself, the `reason` why it
  * stopped, or what the plugin `says`, together with the last prompt that this comes `after`. */
@@ -179,8 +180,9 @@ export type Bound = {
   seen: number
   /** Whether the remote one belongs to a bot of the person. */
   bot?: true
-  /** The prompt that is being answered or was answered last, and its entry. */
-  prompt?: { message: string; entry?: string; done?: true }
+  /** The prompt that is being answered or was answered last, and its entry. Until something of an answer is here,
+   * `unanswered` has how it starts, or nothing if it isn't the person's. */
+  prompt?: { message: string; entry?: string; done?: true; unanswered?: string | null }
   /** The text that was still being written when a reply ended here, and how much of it is there. */
   part?: { id: string; length: number }
 }
@@ -849,14 +851,56 @@ class Native {
       }
       await this.settleModel(local, remote, id, over)
       const files = await this.uploaded(local, id, prompt, over)
-      await this.leave(local, id, over)
       const words = wordsOfPrompt(prompt)
-      if (files) await send(remote, id, words.text, [...words.files, ...files], over)
+      const taken = await this.takenBack(local, remote)
+      await this.leave(local, id, over)
+      if (files) await send(remote, id, words.text + replacing(taken), [...words.files, ...files], over)
+      if (taken.length) await this.mark(local, taken, false)
       this.unsent.get(local)?.delete(prompt.id)
       this.attached.forget(local, prompt.id, true)
     })()
     prompts.set(prompt.id, now)
     return now
+  }
+
+  /**
+   * Finds out what OpenCode took back. It does that with a prompt if the person stops its agent before there is any text
+   * or tool, and puts it where they write, so that they can change it. The remote agent still has it, and would take it
+   * for open work. So the next prompt says that this one doesn't count.
+   */
+  private async takeBack(local: string, messages: readonly { id: string }[]) {
+    const bound = await this.bound(local)
+    if (!bound) return
+    const { prompt, ...rest } = bound
+    if (prompt?.unanswered !== undefined && !messages.some(({ id }) => id === prompt.message)) {
+      const { message, unanswered: text, entry } = prompt
+      if (text !== null) await this.mark(local, [{ id: idFrom(`${local}/${message}`), text, ...(entry && { entry }) }], true)
+      await this.bind(local, rest)
+    }
+  }
+
+  /** What the remote agent has and doesn't know yet to be taken back. */
+  private async takenBack(local: string, remote: string) {
+    const messages = await this.context.session.context({ sessionID: local as never })
+    await this.takeBack(local, messages)
+    // Those that may have arrived although they were stopped.
+    const open = (await this.sentFrom(local)).filter((one) => one.stopped && one.taken === undefined)
+    const here = new Set(open.length ? messages.map(({ id }) => idFrom(`${local}/${id}`)) : [])
+    for (const one of open.filter(({ id }) => !here.has(id)))
+      await this.mark(local, [one], (await reach((access) => arrived(access, one.id))) === remote)
+    return (await this.sentFrom(local)).filter(({ taken }) => taken)
+  }
+
+  /** Remembers whether the agent still has to hear that these were taken back. */
+  private async mark(local: string, prompts: Sent[], taken: boolean) {
+    const before = await this.sentFrom(local)
+    const marked = prompts.map((one) => {
+      const known = before.find(({ id }) => id === one.id)
+      return { ...known, ...one, text: known?.text ?? one.text, taken }
+    })
+    const others = before.filter(({ id }) => !prompts.some((one) => one.id === id))
+    this.sent.set(local, [...others, ...marked].slice(-MOST_SENT))
+    await this.keepSent(local).catch((error) => console.error("swarm: taken back", error))
   }
 
   /** Sends the files of a prompt, and returns their IDs. Nothing if the prompt arrived before OpenCode restarted. */
@@ -1042,8 +1086,12 @@ class Native {
 
   /** Whether a local session can show something now that comes after what it has. */
   private async isNext(local: string, bound: Bound, messages: Message[]) {
-    // What the person undid here has to come first. The next prompt says so.
-    if (!this.isFree(local) || (bound.prompt && !messages.some(({ id }) => id === bound.prompt?.message))) return false
+    if (!this.isFree(local)) return false
+    if (bound.prompt && !messages.some(({ id }) => id === bound.prompt?.message)) {
+      // What the person undid here has to come first. The next prompt says so.
+      if (bound.prompt.unanswered === undefined) return false
+      await this.takeBack(local, messages)
+    }
     // Otherwise this is about something that an answer here has shown meanwhile, or is about to.
     if (!(await this.isAtWork(local)) && (await this.bound(local))?.seen === bound.seen) return true
     this.looked.delete(local)
@@ -1274,6 +1322,7 @@ class Native {
     const began = Date.now()
     const messages = await this.context.session.context({ sessionID: local as never })
     const last = messages.findLast((one) => one.type === "user")
+    await this.takeBack(local, messages)
     let bound = await this.bound(local)
     const at = messages.findLastIndex((one) => one.type === "synthetic" && noteOf(one as Prompted).goesOn)
     const lastAt = messages.findLastIndex((one) => one === last)
@@ -1372,7 +1421,10 @@ class Native {
     } else {
       if (!from) await this.deliver(local, bound.remote, last, signal)
     }
-    const prompt = bound.prompt?.message === last.id ? bound.prompt : { message: last.id, ...(from && { entry: from }) }
+    // What someone else wrote to a bot isn't this person's to take back.
+    const unanswered = from && bound.bot ? null : inLine(wordsOfPrompt(last).text).slice(0, LONGEST_NAME + 1)
+    const prompt =
+      bound.prompt?.message === last.id ? bound.prompt : { message: last.id, unanswered, ...(from && { entry: from }) }
     bound = { ...bound, prompt }
     await this.bind(local, bound)
     this.working.add(local)
@@ -1540,7 +1592,7 @@ class Native {
     bound: Bound,
     isIt: (entry: Prompted) => Promise<boolean>,
     signal: AbortSignal,
-    out: Emit,
+    emitted: Emit,
     goesOn = false,
   ) {
     const account = await load()
@@ -1564,6 +1616,15 @@ class Native {
     const line = new InLine([local])
     let [last, seen, begun, shown] = [0, bound.seen, false, false]
     let problem: Error | undefined
+    let beganHere = false
+    const out: Emit = (part) => {
+      // From now on, OpenCode keeps the prompt if the person stops the agent. What it thinks doesn't count.
+      if (prompt.unanswered !== undefined && (part.type === "text-delta" || part.type.startsWith("tool-"))) {
+        delete prompt.unanswered
+        beganHere = true
+      }
+      emitted(part)
+    }
     const emit: Emit = (part) => {
       shown = true
       out(part)
@@ -1658,7 +1719,8 @@ class Native {
       if (number) {
         seen = number
         await save()
-      } else if (part && Date.now() - saved > 1_000) {
+      } else if (beganHere || (part && Date.now() - saved > 1_000)) {
+        beganHere = false
         saved = Date.now()
         await save()
       }
@@ -1756,6 +1818,13 @@ const sentIn = (local: string) => `native-sent/${local}`
 const toldIn = (local: string) => `native-told/${local}`
 /** Only as much of a prompt as `isEntryOf` compares. */
 const short = ({ id, text }: Sent): Sent => ({ id, text: text?.slice(0, 1_000) })
+const REPLACES = "\n\n(This replaces my "
+/** What a prompt says for its agent at the end if the person took back others before. Everyone who reads the session
+ * elsewhere still has those, so this is for them too. */
+const replacing = (taken: Sent[]) => {
+  const all = taken.map(({ text }) => (text?.trim() ? `message “${firstOf([text])}”` : "message without text"))
+  return all.length ? `${REPLACES}${all.join(" and my ")}, which I took back.)` : ""
+}
 /** Whether an entry is this prompt. Servers from before 0054 don't say, so this compares how both start. */
 async function isEntryOf(sent: Sent, entry: { id: string; text: string }) {
   sent.entry ??= await ask((access) => entryOf(access, sent.id)).catch((error) => {
@@ -1764,7 +1833,8 @@ async function isEntryOf(sent: Sent, entry: { id: string; text: string }) {
   })
   // One that was stopped may never have arrived, and then someone wrote the same elsewhere.
   if (sent.entry || sent.text === undefined || sent.stopped) return sent.entry === entry.id
-  return sent.text.slice(0, 1_000).trim() === entry.text.slice(0, 1_000).trim()
+  const [text] = entry.text.split(REPLACES)
+  return sent.text.slice(0, 1_000).trim() === text!.slice(0, 1_000).trim()
 }
 
 /** Two AI connections can have the same model. */

@@ -346,8 +346,11 @@ export class Swarm {
         }
         send({}, "tool_calls")
       } else {
-        const [start, rest] = line.replaceAll("⏎", "\n").split(" ... ")
-        send({ content: start })
+        const [start = "", rest] = line.replaceAll("⏎", "\n").split(" ... ")
+        // What is in brackets is only thought, and nothing in them is silence.
+        const [, thought] = /^\((.*)\)$/.exec(rest ? start : "") ?? []
+        if (thought) send({ reasoning_content: thought })
+        else if (thought === undefined) send({ content: start })
         if (rest) {
           await new Promise<void>((finish) => (this.finishReply = finish))
           send({ content: ` ${rest}` })

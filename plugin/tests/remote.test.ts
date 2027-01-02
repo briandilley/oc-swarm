@@ -4374,6 +4374,155 @@ test("undoing touches no file here, and the next prompt says what it means", asy
   await session.ends("Agent: Go on")
 })
 
+/** Presses Esc twice. Right after a question, OpenCode may miss the first, and its terminal says how often it heard one. */
+async function stopsWithEsc(terminal: Terminal) {
+  do await terminal.escape()
+  while (!(await terminal.shows("again to interrupt", 2_000).catch(() => false)))
+  await terminal.escape()
+}
+
+/** A session in Alex's terminal, and what they do there with their keys. */
+async function atKeys(first?: string) {
+  const session = await onMachine()
+  if (first) {
+    await session.send(first)
+    await session.ends(`Agent: ${first}`)
+  }
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await pluginStarted(terminal)
+  const write = async (text: string) => {
+    await terminal.type(text)
+    await sleep(300)
+    await terminal.enter()
+  }
+  const asks = async () => (await session.story()).filter((line) => line.startsWith("Alex: "))
+  return {
+    session,
+    terminal,
+    write,
+    /** Writes something, and presses Esc twice while the agent is silent. OpenCode then has that in the input again. */
+    takesBack: async (text: string, more: () => Promise<unknown> = async () => {}) => {
+      const before = (await asks()).length
+      swarm.finishReply = nothing
+      await write(text)
+      await half()
+      await more()
+      await until("the prompt", async () => (await asks()).length === before + 1)
+      await sleep(1_000)
+      await stopsWithEsc(terminal)
+      await until("that it's taken back", async () => (await asks()).length === before)
+      await becomes(await session.remote(), "idle")
+      await sleep(500)
+    },
+    clears: () => terminal.type("\x15"),
+  }
+}
+const replaces = (text: string) => `(This replaces my message “${text}”, which I took back.)`
+
+test("the next prompt goes at once after OpenCode took one back, and the agent knows that it replaces that", async () => {
+  const { session, write, takesBack, clears, terminal } = await atKeys("One")
+  await takesBack("() ... Fix the login")
+  await terminal.capture("taken-back")
+  await clears()
+  await write("What is new?")
+  const lines = await session.ends("Agent: What is new?")
+  assert.deepEqual(lines, ["Alex: One", "Agent: One", "Alex: What is new?", "Agent: What is new?"])
+  const remote = await session.remote()
+  assert.deepEqual(readBy(remote), ["One", "() ... Fix the login", "What is new?", replaces("() ... Fix the login")])
+  // Only once.
+  await write("And then?")
+  await session.ends("Agent: And then?")
+  assert.equal(readBy(remote).at(-1), "And then?")
+
+  // What happens elsewhere appears here all the same, and the agent still has to know it, also after a restart.
+  await takesBack("() ... Write a poem")
+  await clears()
+  await alex("POST", `/sessions/${remote}/prompts`, { text: "From the phone" })
+  await session.ends("Agent: From the phone")
+  await terminal.close()
+  laptop.run("service", "restart")
+  await api("GET", `/agent${inFolder()}`)
+  await session.send("Later")
+  const all = await session.ends("Agent: Later")
+  assert.equal(said(all, "Not sent"), 0, all.join("\n"))
+  assert.deepEqual(readBy(remote).slice(-3), ["From the phone", "Later", replaces("() ... Write a poem")])
+})
+
+test("a prompt that OpenCode took back can be changed and sent again, also the first one and twice in a row", async () => {
+  const { session, write, takesBack } = await atKeys()
+  await takesBack("() ... Fix it")
+  const remote = await session.remote()
+  // It is in the input, so this only adds to it.
+  await takesBack(" soon")
+  swarm.finishReply = nothing
+  await write(" please")
+  const finish = await half()
+  finish()
+  const lines = await session.ends(/^Agent: +Fix it soon please$/)
+  assert.equal(lines.length, 2, lines.join("\n"))
+  assert.equal(await session.remote(), remote)
+  assert.deepEqual(readBy(remote), [
+    "() ... Fix it",
+    "() ... Fix it soon",
+    replaces("() ... Fix it"),
+    "() ... Fix it soon please",
+    replaces("() ... Fix it soon"),
+  ])
+})
+
+test("OpenCode takes a prompt back while the agent only thinks, and keeps it after a tool", async () => {
+  const { session, write, takesBack, clears, terminal } = await atKeys("One")
+  // OpenCode only has its text there once it is complete.
+  const thinks = async () => {
+    let content: unknown
+    await until("what it thinks", async () => {
+      content = ((await api("GET", `${session.at}/message`)).body.data as Shown[])[0]?.content
+      return JSON.stringify(content)?.includes('"reasoning"')
+    }).catch(async (error) => assert.fail(`${error.message}: ${JSON.stringify(content)}\n${terminal.text()}`))
+  }
+  await takesBack("(Hmm) ... Fix it", thinks)
+  await clears()
+  await write("Instead")
+  await session.ends("Agent: Instead")
+  const remote = await session.remote()
+  assert.equal(readBy(remote).at(-1), replaces("(Hmm) ... Fix it"))
+
+  swarm.finishReply = nothing
+  await session.send("$ echo done\n() ... rest")
+  const form = await session.form()
+  assert.equal((await api("POST", `${session.at}/form/${form.id}/reply`, { answer: { answer: "once" } })).status, 204)
+  await half()
+  await until("the tool", async () => (await session.story()).at(-1)?.startsWith("Agent: [shell"))
+  await stopsWithEsc(terminal)
+  await becomes(remote, "idle")
+  await session.ends(/./)
+  await sleep(1_000)
+  await write("Go on")
+  const lines = await session.ends("Agent: Go on")
+  assert.equal(said(lines, "Alex: $ echo done"), 1, lines.join("\n"))
+  assert.equal(readBy(remote).at(-1), "Go on")
+})
+
+test("a prompt that arrived without its answer and was taken back is named too", async () => {
+  const { session, terminal, write, clears } = await atKeys("One")
+  const remote = await session.remote()
+  const leaves = cable.hold(`POST /api/device/sessions/${remote}/prompts`)
+  swarm.finishReply = nothing
+  await write("() ... Fix it")
+  const arrives = await leaves
+  cable.loseAnswers()
+  arrives()
+  await half()
+  await stopsWithEsc(terminal)
+  await until("that it's taken back", async () => !(await session.story()).some((line) => line.includes("Fix it")))
+  cable.change()
+  await becomes(remote, "idle")
+  await clears()
+  await write("Instead")
+  await session.ends("Agent: Instead")
+  assert.deepEqual(readBy(remote), ["One", "() ... Fix it", "Instead", replaces("() ... Fix it")])
+})
+
 /** Answers what `/swarm` asks before it says what a session starts with. */
 async function choosesModel(terminal: Terminal) {
   for (;;) {
