@@ -13,6 +13,8 @@ type Around = {
   works: boolean
   /** Whether the server can't be reached right now. */
   lost: boolean
+  /** Whether it hasn't heard yet that the person stopped the agent. */
+  stops: boolean
   /** Why the server doesn't show the session any more, such as after someone deleted it. */
   refused: string | undefined
   /** Whether the agent has been getting ready for longer than usual. */
@@ -43,8 +45,9 @@ export const canClone = (now: OpenSession | undefined) =>
   now?.state === "notCloned" && !now.endedBecause && !isDisconnected(now)
 
 export function noteOf(now: OpenSession | undefined, around: Around): Note | undefined {
-  const { works, lost, refused, slow, told, interrupted, lists, server } = around
-  if (lost) return { text: "The connection to the server was lost. Trying again. Agents keep working." }
+  const { works, lost, stops, refused, slow, told, interrupted, lists, server } = around
+  if (lost)
+    return { text: `The connection to the server was lost. Trying again. ${stops ? "Your stop hasn't arrived yet." : "Agents keep working."}` }
   if (refused) return { text: refused, needed: true }
   if (!now) return
   /** Nobody reads the same reason twice. */

@@ -53,9 +53,10 @@ import {
 } from "./native-session.ts"
 import { fromPhone } from "./phone-files.ts"
 import { beginningOf, whileRead } from "./reading.ts"
-import { all, ask, begin, connectionsFor, look, pageOf, places, reach, refuseLate, send, SIGN_IN, untilHeard, upload } from "./remote.ts"
-import { answer, arrived, changeHow, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, type Session, session as sessionOf, sessionsOfBots, stop, stopFirst } from "./server.ts"
+import { all, ask, begin, connectionsFor, look, pageOf, places, reach, refuseLate, send, SIGN_IN, upload } from "./remote.ts"
+import { answer, arrived, changeHow, chatgptPlans, entries, entryOf, machines, modelOf, models, Problem, type Session, session as sessionOf, sessionsOfBots } from "./server.ts"
 import { isSharedId } from "./speaks.ts"
+import { LAST_LINES, Stops, storedIn } from "./stops.ts"
 import { inLine, visible } from "./text.ts"
 import { onlyWebLinks } from "./web-links.ts"
 import { KEEP_ASKING, LET_IT, onceRead, wholeText, WITHOUT_ASKING } from "./without-asking.ts"
@@ -87,8 +88,6 @@ const CLOSED = "OpenCode stopped following the agent here. If the agent has your
 const BETWEEN = 1_500
 /** How long to wait for an agent to stop before saying that it takes longer, in milliseconds. */
 const LONGEST_STOP = 30_000
-/** How long a machine may take after a stop to send the last of what its agent did, in milliseconds. */
-const LAST_LINES = 10_000
 /** How long an agent may wait before its answer says why, in milliseconds. */
 const A_WHILE = 20_000
 /** How long the server may take to say why a turn was stopped, in milliseconds. */
@@ -111,7 +110,8 @@ const LONGEST_REST = 20_000
 type Sent = { id: string; text?: string; entry?: string; refused?: string; stopped?: true; taken?: boolean }
 /** What the plugin notes at a prompt: why it can't be sent, its entry if it came from elsewhere, or its files. With
  * `goesOn`, it isn't a prompt, and only has this session show what the agent does by itself, the `reason` why it
- * stopped, or what the plugin `says`, together with the last prompt that this comes `after`. */
+ * stopped, or what the plugin `says`, together with the last prompt that this comes `after`. With `waits`, that is only
+ * that a stop hasn't arrived yet. */
 type Note = {
   why?: string
   entry?: string
@@ -120,6 +120,7 @@ type Note = {
   reason?: string
   says?: string
   after?: string
+  waits?: true
 }
 type Prompted = { id: string; text: string; metadata?: Record<string, unknown> }
 type Message = Prompted & { type?: string }
@@ -129,9 +130,13 @@ const noteOf = ({ metadata }: Prompted) => (metadata?.swarm ?? {}) as Note
 /** The prompts that a session here sent itself. */
 const ownIn = (messages: readonly Message[]) =>
   messages.filter((one) => one.type === "user" && !noteOf(one).why && !noteOf(one).entry)
-/** Those that came after the last answer. */
-const sinceAnswer = (messages: readonly Message[]) =>
-  ownIn(messages.slice(messages.findLastIndex(({ type }) => type === "assistant") + 1))
+/** Those that came after the last answer. That a stop hasn't arrived yet is none, and the next one says what became of
+ * them. */
+const sinceAnswer = (messages: readonly Message[]) => {
+  const isAsked = ({ type }: Message) => type === "user" || type === "synthetic"
+  const saysMore = (at: number) => noteOf(messages.slice(0, at).findLast(isAsked) ?? { id: "", text: "" }).waits
+  return ownIn(messages.slice(messages.findLastIndex(({ type }, at) => type === "assistant" && !saysMore(at)) + 1))
+}
 /** Those between the last answer and this prompt. */
 const earlierThan = (last: string, messages: readonly Message[]) =>
   sinceAnswer(
@@ -194,7 +199,7 @@ export async function register(context: Context, left: AbortSignal) {
     const works = typeof context.aisdk?.hook === "function"
     const native = works && place !== undefined ? new Native(context, left, place) : undefined
     // Without the hook, no session can go on, and those that were opened before stay closed.
-    await (native ? native.register() : keepOut(context))
+    await (native ? native.register() : keepOut(context, left))
     return {
       problem: works ? "" : NOT_HERE,
       offer: async (model: string) => native?.offer(model),
@@ -246,8 +251,9 @@ export const shut = ({ session, permission }: Context) =>
  * a remote agent wrote must not reach agents that work on this computer, or services that they use.
  * Those agents can't use remote sessions either, except with our own tools, which ask the person.
  */
-async function keepOut(context: Context) {
+async function keepOut(context: Context, left: AbortSignal) {
   const { session, permission, command } = context
+  void new Stops(context, left).watch().catch((error) => left.aborted || console.error("swarm: stops", error))
   // Only those. Any other one can go to a machine and come back with what an agent wrote there.
   const known = new Set<string>()
   /** Whether one of these parents is, without reading what is in them. */
@@ -323,6 +329,10 @@ class Native {
   private readonly answering = new Set<string>()
   /** Those whose agent the person just stopped, and how many of these stops aren't over. */
   private readonly halting = new Map<string, number>()
+  /** What the person stopped, until the server has heard of it. */
+  private readonly stops: Stops
+  /** Sessions whose agent worked on because a stop arrived late, and that haven't shown yet what it did. */
+  private readonly late = new Set<string>()
   /** The prompts that were sent from each local session, to tell them from those of other devices. Kept with the
    * session too, because one that OpenCode still holds back after a restart isn't in its messages. */
   private readonly sent = new Map<string, Sent[]>()
@@ -346,6 +356,7 @@ class Native {
     this.context = context
     this.left = left
     this.name = name
+    this.stops = new Stops(context, left, (local) => void this.late.add(local))
   }
 
   async register() {
@@ -402,6 +413,7 @@ class Native {
     void this.keepOffering().catch(() => {})
     void this.listen().catch((error) => console.error("swarm: listen", error))
     void this.watch().catch(() => {})
+    void this.stops.watch().catch((error) => this.left.aborted || console.error("swarm: stops", error))
   }
 
   /** Only the swarm's models. Those in people's settings come later than ours too. */
@@ -495,16 +507,22 @@ class Native {
     try {
       const messages = (await session.context({ sessionID })) as Message[]
       const last = messages.findLast(({ type }) => type === "user")
-      const before = await ask((access) => sessionOf(access, bound.remote))
-      const worked = answers || before.state !== "idle" || before.waiting.length > 0
+      // Without the server, nobody knows whether there is anything to stop. So that isn't left out.
+      const before = await ask((access) => sessionOf(access, bound.remote)).catch((error) => {
+        if (!(error instanceof Problem && error.passes)) throw error
+      })
+      const worked = answers || !before || before.state !== "idle" || before.waiting.length > 0
       let says = "Nothing to stop. The agent is done, and no command of it runs in the background."
-      if (worked || before.background || before.stopping) {
+      if (worked || before?.background || before?.stopping) {
         // First, because Esc stops the agent once more, and by then nothing may be left to name.
         const halted = this.halt(local, bound)
         // If it fails, that is dealt with below.
         halted.catch(() => {})
         if (answers) await session.interrupt({ sessionID })
-        says = await this.whatStopped(bound.remote, worked, await halted)
+        const stopped = await halted
+        // The session says so already, and goes on trying.
+        if (!stopped) return
+        says = await this.whatStopped(bound.remote, worked, stopped.ends)
         if (answers && (await this.isUnsent(local, bound, last))) says += " Your last prompt wasn't sent."
       }
       const swarm: Note = { goesOn: true, says, ...(last && { after: last.id }) }
@@ -691,7 +709,9 @@ class Native {
       if (why) throw refusal(why)
       if (model.providerID !== PROVIDER)
         throw refusal("This model doesn't work on a machine. Choose another one with /models.")
-      if (!(await this.bound(sessionID)) && messages.some(({ role }) => role === "assistant"))
+      const isAnswer = (one: (typeof messages)[number], at: number) =>
+        one.role === "assistant" && !((messages[at - 1]?.metadata?.swarm ?? {}) as Note).says
+      if (!(await this.bound(sessionID)) && messages.some(isAnswer))
         throw refusal(
           `${this.name} knows nothing of what is above. Run /swarm to go on with one of its sessions, or to start a new one.`,
         )
@@ -709,17 +729,7 @@ class Native {
 
   private everyBound = () => this.stored(keyOf("")) as Promise<[local: string, bound: Bound][]>
 
-  /** What is stored for each session under names that start like this. */
-  private async stored(prefix: string) {
-    const found: [local: string, value: unknown][] = []
-    let after: string | undefined
-    do {
-      const page = await this.context.storage.scan({ prefix, ...(after ? { after } : {}) })
-      for (const { key, value } of page.entries) found.push([key.slice(prefix.length), value])
-      after = page.next
-    } while (after && !this.left.aborted)
-    return found
-  }
+  private stored = (prefix: string) => storedIn(this.context, prefix, this.left)
 
   private bound = async (local: string) => {
     const bound = (await this.context.storage.get(keyOf(local))) as Bound | undefined
@@ -757,6 +767,8 @@ class Native {
         this.attached.leave(local)
         this.sent.delete(local)
         for (const key of [sentIn(local), toldIn(local)]) await this.context.storage.remove(key).catch(() => {})
+        await this.stops.forget(local)
+        this.late.delete(local)
         this.models.delete(local)
         this.chosen.delete(local)
         this.leaving.delete(local)
@@ -844,6 +856,7 @@ class Native {
       // Before it leaves, so that nothing here ever takes it for one from another device.
       const { refused, stopped } = await this.remember(local, { id, text: prompt.text })
       if (refused) throw refusal(refused)
+      await this.stops.before(local, over)
       if (stopped) {
         // It was faster than the stop.
         if (await this.hasArrived(local, prompt)) return
@@ -967,18 +980,20 @@ class Native {
   private async haltFirst(local: string, prompt: string) {
     const isLast = () => this.leaving.get(local) === prompt
     await this.whileHalting(local, async () => {
-      // Again after a lost connection, but not once the person wrote something else.
-      const lost = "The agent may not have stopped."
-      await untilHeard(async (access) => isLast() && stopFirst(access, prompt), lost, this.left)
+      if (!(await this.stops.stop(local, { last: prompt, seen: 0, prompts: [prompt] }))) return
       while (this.answering.has(local) && isLast()) await sleep(100)
       const bound = await this.bound(local)
       if (bound && isLast()) await this.halted(local, bound)
     })
   }
 
-  private async halted(local: string, { remote }: Bound) {
+  /** Returns nothing if the stop got lost. */
+  private async halted(local: string, { remote, ...bound }: Bound) {
     const left = this.leaving.get(local)
-    const stopped = await ask((access) => stop(access, remote, { lastPrompt: left }))
+    const { seen } = (await this.bound(local)) ?? bound
+    const prompts = (await this.sentFrom(local)).filter(({ refused }) => !refused).map(({ id }) => id)
+    const stopped = await this.stops.stop(local, { remote, last: left, seen, prompts })
+    if (!stopped) return
     const until = Date.now() + LAST_LINES
     for (;;) {
       const now = await look(remote)
@@ -986,7 +1001,7 @@ class Native {
       // It counts as idle at once, and its machine still sends the last of what it did. That is no news either.
       const isOver = now.state === "idle" && (!now.stopping || now.offline || Date.now() > until)
       // What follows the next prompt shows by itself.
-      if (isOver || this.left.aborted || this.leaving.get(local) !== left) return stopped?.ends
+      if (isOver || this.left.aborted || this.leaving.get(local) !== left) return stopped
       await sleep(500)
     }
   }
@@ -1055,7 +1070,7 @@ class Native {
   }
 
   /** Whether nothing here says what the remote agent does right now. */
-  private isFree = (local: string) => !this.answering.has(local) && !this.halting.has(local)
+  private isFree = (local: string) => !this.answering.has(local) && !this.halting.has(local) && !this.stops.has(local)
 
   /** Has a local session catch up with what happened to its remote one. */
   private async compare(local: string, before: Bound, now: Session) {
@@ -1144,7 +1159,12 @@ class Native {
     if (!(await this.isNext(local, bound, messages))) return
     const last = found.at(-1)?.number ?? bound.seen
     const woken = found.find((entry) => entry.type === "started" && entry.after?.length)
-    const goesOn = woken?.type === "started" ? `${firstOf(woken.after!)} ended, and the agent goes on` : "The agent goes on"
+    const wasLate = this.late.delete(local)
+    const goesOn = wasLate
+      ? "What the agent did until your stop arrived"
+      : woken?.type === "started"
+        ? `${firstOf(woken.after!)} ended, and the agent goes on`
+        : "The agent goes on"
     await this.context.session.synthetic({
       sessionID: local as never,
       // The same one counts once.
@@ -1328,7 +1348,7 @@ class Native {
     const lastAt = messages.findLastIndex((one) => one === last)
     // One that had its turn was sent then, or the person heard why not. It never goes later, without them.
     const hadTurn = messages.slice(lastAt + 1, Math.max(at, 0)).some(({ type }) => type === "idle")
-    const { says, after, reason } = bound && at > lastAt ? noteOf(messages[at] as Prompted) : {}
+    const { says, after, reason } = at > lastAt ? noteOf(messages[at] as Prompted) : {}
     if (says) say(emit, says)
     // The same if someone stopped it.
     if (says && last?.id === after) return
@@ -1358,6 +1378,12 @@ class Native {
     }
     // Not again after a restart of OpenCode.
     const isNew = bound?.prompt?.message !== last.id
+    if (!noteOf(last).entry) {
+      // A session that hasn't begun can't have an answer without its agent.
+      const { remote } = bound ?? {}
+      await this.stops.before(local, signal, (text) => remote && say(emit, text))
+      bound = await this.bound(local)
+    }
     const [connection = "", ...rest] = model.split("/")
     const promptId = idFrom(`${local}/${last.id}`)
     const from = noteOf(last).entry

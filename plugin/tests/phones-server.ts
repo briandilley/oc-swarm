@@ -38,6 +38,8 @@ export class PhonesServer {
   readonly asked: { path: string; body: any }[] = []
   /** Sessions that the server can't read just now. */
   readonly broken = new Set<string>()
+  /** Whether stops get lost on their way. */
+  losesStops = false
   /** Everything that was asked, to see that nothing else is needed. */
   readonly paths = new Set<string>()
   private readonly entries = new Map<string, Entry[]>()
@@ -147,6 +149,7 @@ export class PhonesServer {
       this.take(id, body.id, body.text)
       return say()
     }
+    if (what === "stop" && this.losesStops) return void request.socket.destroy()
     if (what === "stop") {
       if (session.state !== "idle") this.happens(id, { type: "ended", stopped: true })
       return say({ ends: null })

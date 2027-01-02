@@ -97,6 +97,10 @@ export const hasMachines = () =>
 
 /** How `/swarm-stop` begins its answer if the agent was at work. */
 export const YOU_STOPPED = "You stopped the agent."
+/** How everything begins that a session says about a stop that got lost with the connection. */
+export const YOUR_STOP = "Your stop"
+/** What it says until the server has heard of it. */
+export const NOT_YET = `${YOUR_STOP} hasn't reached the server yet, so the agent may still be working. This keeps trying.`
 
 const ELSEWHERE = Buffer.from("This file is on the machine. OpenCode has no copy of it here.").toString("base64")
 /** What OpenCode shows and keeps in place of a file. */

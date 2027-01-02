@@ -2,7 +2,7 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js"
 
 import { type OfBot, whoReads } from "./bots.ts"
-import { YOU_STOPPED } from "./native-session.ts"
+import { NOT_YET, YOU_STOPPED, YOUR_STOP } from "./native-session.ts"
 import { canClone, isDisconnected, noteOf } from "./note.ts"
 import { reasonOf, useCurrent } from "./parts.tsx"
 import { clone, session } from "./server.ts"
@@ -88,18 +88,24 @@ function Sandbox({ swarm, id, local, bot }: { swarm: Swarm; id: string; local: s
 
   /** How the last answer here ended. */
   const last = () => context.data.session.message.list(local).findLast((one) => one.type === "idle")
-  /** Whether that was `/swarm-stop`, which says so in the answer. */
+  /** Whether that was `/swarm-stop`, or a stop that arrived late. Both say so in the answer. */
   const isStopped = () => {
     const asked = context.data.session.message
       .list(local)
       .findLast(({ type }) => type === "user" || type === "synthetic")
     const { says } = (asked?.metadata?.swarm ?? {}) as { says?: string }
-    return Boolean(says?.startsWith(YOU_STOPPED))
+    return Boolean(says?.startsWith(YOU_STOPPED) || says?.startsWith(YOUR_STOP))
+  }
+  /** Whether the last thing that the session says is that a stop hasn't arrived. */
+  const stops = () => {
+    const part = context.data.session.message.list(local).findLast((one) => one.type === "assistant")?.content.at(-1)
+    return part?.type === "text" && part.text === NOT_YET
   }
   const note = () =>
     noteOf(current.value, {
       works: works(),
       lost: swarm.lost(),
+      stops: stops(),
       refused: current.problem,
       slow: slow(),
       told: last()?.error?.message ?? "",

@@ -19,6 +19,7 @@ const REST = {
 const AROUND = {
   works: false,
   lost: false,
+  stops: false,
   refused: undefined as string | undefined,
   slow: false,
   told: "",
@@ -76,7 +77,8 @@ test("only one thing shows, and a lost connection comes first", () => {
   assert.match(note(offline)!.text, /^This machine is offline\. You see everything that arrived before\./)
   assert.match(note({ ...offline, behind: true })!.text, /^This machine is offline\. The agent may have done more/)
   assert.match(note({ behind: true })!.text, /^The newest part of this conversation is still on its way\.$/)
-  assert.match(note(offline, { lost: true })!.text, /^The connection to the server was lost\. Trying again\./)
+  assert.match(note(offline, { lost: true })!.text, /^The connection to the server was lost\. Trying again\. Agents keep working\.$/)
+  assert.match(note({}, { lost: true, stops: true })!.text, /Trying again\. Your stop hasn't arrived yet\.$/)
   // Such as after someone deleted it. What this knew before is old.
   assert.deepEqual(note(offline, { refused: "Not found." }), { text: "Not found.", needed: true })
   // While an answer is open, this is what it waits for.

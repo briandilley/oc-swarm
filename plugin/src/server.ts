@@ -41,6 +41,8 @@ export const HAS_GITHUB = 10
 /** The first one with one list of everything that these accounts reach. It takes names of repositories only in the
  * body, because a proxy in front of the server may write addresses into its log. */
 export const HAS_REPOSITORIES = 12
+/** The first one that stops nothing which came after a stop that is sent again. */
+export const REPEATS_STOPS = 13
 /** Since then, a server only knows devices that were approved for what they can do now. */
 const APPROVED_SINCE = 7
 export const VERSION_HEADER = "swarm-device-version"
@@ -371,9 +373,12 @@ export type Progress =
 export class Problem extends Error {
   /** What the server answered, or 0 if it didn't. */
   readonly status: number
-  constructor(message: string, status = 0) {
+  /** Whether the swarm's server said that, and not something in front of it. */
+  readonly isOfServer: boolean
+  constructor(message: string, status = 0, isOfServer = false) {
     super(message)
     this.status = status
+    this.isOfServer = isOfServer
   }
   /** Whether the same request may work later. */
   get passes() {
@@ -607,12 +612,18 @@ export const questions = (access: Access, signal?: AbortSignal) =>
 export const longWork = (access: Access, signal?: AbortSignal) => ask<GoesOn[]>(access, "GET", "/long-work?bots=true", { signal })
 export const answer = (access: Access, id: string, question: string, answer: Answer, reason: string) =>
   ask<void>(access, "POST", `${at(id)}/questions/${encodeURIComponent(question)}`, { body: { answer, reason } })
-/** Returns which commands in the background end with the agent, in words. Older servers don't say. */
-export const stop = (access: Access, id: string, how?: Who & { lastPrompt?: string | undefined }) =>
-  ask<{ ends: string | null } | undefined>(access, "POST", `${at(id)}/stop`, { body: how })
+/** What became of a stop: which commands in the background end with the agent, in words, or whether it came too `late`,
+ * because someone went on since. Older servers don't say. */
+export type Stopped = { ends?: string | null; late?: boolean }
+/** `ifNothingAfter` is only for one that may have got lost: what the session had here, and the prompts that it sent before. */
+export const stop = (
+  access: Access,
+  id: string,
+  how?: Who & { lastPrompt?: string | undefined; ifNothingAfter?: { seen: number; prompts: string[] } },
+) => ask<Stopped | undefined>(access, "POST", `${at(id)}/stop`, { body: how })
 /** Stops the session that a prompt begins, whether that arrived or is still on its way. Older servers can't. */
 export const stopFirst = (access: Access, prompt: string) =>
-  ask<void>(access, "POST", `/prompts/${encodeURIComponent(prompt)}/stop`)
+  ask<Stopped | undefined>(access, "POST", `/prompts/${encodeURIComponent(prompt)}/stop`)
 /** Has an agent work without asking, or ask first again. Only for the person: no tool of an agent may use this. What
  * comes back is what they have to read first, and then nothing has changed. */
 export const changeHow = (access: Access, id: string, body: { withoutAsking: boolean; read: Read[] }) =>
@@ -717,7 +728,8 @@ async function askOnce<T>(to: To, method: string, path: string, options: Asked) 
   const tooLong = AbortSignal.timeout(options.patience ?? PATIENCE)
   const signal = options.signal ? AbortSignal.any([options.signal, tooLong]) : tooLong
   const response = await send(to, method, path, { ...options, signal })
-  versions.set(to.server, versionOf(response))
+  // A proxy in front of it says nothing about that, such as while the server restarts.
+  if (response.ok || response.headers.has(VERSION_HEADER)) versions.set(to.server, versionOf(response))
   if (options.file && [404, 405].includes(response.status) && versionOf(response) < TAKES_FILES)
     throw new Problem(`${to.server} doesn't take files yet. Ask its administrator to update it, or remove the files.`, TOO_OLD)
   const answer = await read(to, response, options.exact && response.ok)
@@ -815,7 +827,8 @@ const unreachable = (server: string) => new Unreachable(`Can't reach ${server}. 
 
 function refusal(response: Response, answer: unknown) {
   const reason = (answer as { error?: unknown } | null | undefined)?.error
-  return new Problem(typeof reason === "string" ? reason : "The server gave an unexpected answer.", response.status)
+  const text = typeof reason === "string" ? reason : "The server gave an unexpected answer."
+  return new Problem(text, response.status, response.headers.has(VERSION_HEADER))
 }
 
 /** Reads lines of JSON as they arrive, some at a time. */

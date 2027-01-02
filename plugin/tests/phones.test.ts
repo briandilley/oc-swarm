@@ -8,6 +8,7 @@ import { after, before, test } from "node:test"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { Entry } from "../src/conversation.ts"
+import { NOT_YET } from "../src/native-session.ts"
 import { historyOf } from "../src/phones-history.ts"
 import { opencode } from "./opencode.ts"
 import { PhonesServer } from "./phones-server.ts"
@@ -395,6 +396,32 @@ test("a question from before, and an agent at work, are there after a start", as
   assert.deepEqual(await phones.shown(works.id), ["> Work", "I begin.", "I am done."])
   await eventually("the end", async () => (await phones.shown(asks.id)).at(-1) === "It works.")
   assert.deepEqual(await phones.shown(asks.id), ["> First", "Done", "> Second", "It works."])
+})
+
+test("a stop from the phone that got lost arrives later, also after a restart", async () => {
+  const { server } = phones
+  server.start("stopped")
+  server.turn("stopped", "First", "Done")
+  const { id } = await eventually("the session", () => phones.local("stopped"))
+  await phones.post(`/api/session/${id}/prompt`, { text: "Work" })
+  await eventually("the work", async () => server.asked.some(({ path }) => path === "/sessions/stopped/prompts"))
+  const stops = () => server.asked.filter(({ path }) => path === "/sessions/stopped/stop").map(({ body }) => body)
+  server.losesStops = true
+  await sleep(1_000)
+  await phones.post(`/api/session/${id}/interrupt`, {})
+  await eventually("that it isn't known", async () => (await phones.shown(id)).at(-1) === NOT_YET)
+  await phones.stop()
+  await phones.start()
+  server.losesStops = false
+  const last = await eventually("the end", async () => {
+    const all = await phones.shown(id)
+    return all.some((text) => text.startsWith("Your stop from")) && all
+  })
+  assert.match(last.join("\n"), /Your stop from 1 minute ago has arrived now, and the agent stopped\./)
+  const [first, ...more] = stops()
+  assert.equal(first.ifNothingAfter, undefined)
+  assert.ok(more.length)
+  for (const one of more) assert.deepEqual(one, { lastPrompt: first.lastPrompt, ifNothingAfter: { seen: one.ifNothingAfter.seen, prompts: [first.lastPrompt] } })
 })
 
 test("after a restart, each session is the same one with what happened meanwhile", async () => {

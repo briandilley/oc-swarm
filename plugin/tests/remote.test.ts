@@ -15,7 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 
 import { Swarm } from "../../web/tests/swarm.ts"
-import { agentOf } from "../src/native-session.ts"
+import { agentOf, NOT_YET } from "../src/native-session.ts"
 import { excerpt, marked, stateOf } from "../src/remote.ts"
 import { progress, questions, share, start, stopSharing, VERSION } from "../src/server.ts"
 import { Cable } from "./cable.ts"
@@ -2582,8 +2582,202 @@ test("Esc stops a session that is just being created, also if the connection is 
   await sleep(1_000)
   cable.change()
   await becomes(begun!.id, "idle")
+  // It goes after the stop, and only that says what became of the one before.
   await other.send("Going on")
-  await other.ends("Agent: Going on")
+  const lines = await other.ends("Agent: Going on")
+  assert.equal(said(lines, "Your stop"), 0, lines.join("\n"))
+
+  // The same without another prompt. The session can still begin after that.
+  had.push(begun!.id, await other.remote())
+  swarm.finishReply = nothing
+  const last = await onMachine()
+  const leavesLast = cable.hold("POST /api/device/sessions HTTP")
+  await last.send("Other half ... rest")
+  const arrivesLast = await leavesLast
+  cable.loseAnswers()
+  arrivesLast()
+  await half()
+  cable.silence()
+  await api("POST", `${last.at}/interrupt`, {})
+  await last.ends(`Agent: ${NOT_YET}`)
+  const [works] = await more()
+  assert.equal(works!.state, "working")
+  cable.change()
+  await last.ends(`Agent: ${ARRIVED}`)
+  await becomes(works!.id, "idle")
+  await last.send("Going on")
+  await last.ends("Agent: Going on")
+})
+
+const ARRIVED = "Your stop has arrived, and the agent stopped."
+/** Waits until the agent's answer shows too, and not only the prompt that it repeats. Before that, Esc takes that back. */
+const answers = (terminal: Terminal, text: string) => until(`the answer ${text}`, async () => terminal.count(text) > 1)
+/** A session in Alex's terminal whose agent is in the middle of an answer. */
+async function atWork(text = "Half ... rest") {
+  const session = await onMachine()
+  const terminal = await laptop.opencode("project", "--session", session.id)
+  await session.send(text)
+  const finish = await half()
+  await answers(terminal, "Half")
+  const remote = await session.remote()
+  const esc = () => stopsWithEsc(terminal)
+  return { session, terminal, finish, remote, esc }
+}
+
+test("a stop that got lost arrives once the connection is back, and until then the session says so", async () => {
+  // The request gets lost.
+  const { session, terminal, remote, esc } = await atWork()
+  await cable.unplug()
+  await esc()
+  await terminal.shows("the agent may still be working. This keeps trying.")
+  await terminal.shows("Trying again. Your stop hasn't arrived yet.")
+  await terminal.capture("stop-not-yet")
+  assert.equal(await state(remote), "working")
+  await cable.plugIn()
+  await becomes(remote, "idle")
+  await terminal.shows("Your stop has arrived, and the agent stopped.")
+  await terminal.capture("stop-arrived")
+  await terminal.hides("Your stop hasn't arrived yet.")
+  await sleep(LOOKED)
+  const lines = await session.story()
+  for (const text of [NOT_YET, ARRIVED]) assert.equal(said(lines, text), 1, lines.join("\n"))
+
+  // Only its answer does. The agent has stopped, and nobody here can know.
+  swarm.finishReply = nothing
+  await session.send("Half again ... rest")
+  await half()
+  await answers(terminal, "Half again")
+  cable.loseAnswers()
+  await esc()
+  await becomes(remote, "idle")
+  await until("that it isn't known", async () => said(await session.story(), NOT_YET) === 2)
+  cable.change()
+  await until("the end", async () => said(await session.story(), "Your stop has arrived. The agent isn't working any more.") === 1)
+  await sleep(LOOKED)
+  await session.send("Going on")
+  const all = await session.ends("Agent: Going on")
+  assert.equal(said(all, "Your stop has arrived"), 2, all.join("\n"))
+  assert.deepEqual(readBy(remote), ["Half ... rest", "Half again ... rest", "Going on"])
+})
+
+test("a lost stop also arrives after OpenCode started again, and the session shows what the agent did until then", async () => {
+  const { session, terminal, remote, esc } = await atWork()
+  await cable.unplug()
+  await esc()
+  await terminal.shows("This keeps trying.")
+  await terminal.close()
+  laptop.run("service", "restart")
+  adds(remote, [{ type: "text", id: "text_meanwhile", text: "Done meanwhile" }])
+  await cable.plugIn()
+  // Alex only opens another folder.
+  await api("GET", `/agent?location[directory]=${encodeURIComponent(join(laptop.home, "project"))}`)
+  await becomes(remote, "idle")
+  await until("the line", async () => /Your stop from \d+ minutes? ago has arrived now, and the agent stopped\./.test((await session.story()).join("\n")))
+  await api("GET", `/agent${inFolder()}`)
+  const lines = await session.ends(/Done meanwhile/)
+  assert.equal(said(lines, "has arrived now"), 1, lines.join("\n"))
+})
+
+test("a lost stop ends nothing that Alex wrote on another device since", async () => {
+  const { session, terminal, finish, remote, esc } = await atWork()
+  await cable.unplug()
+  await esc()
+  await terminal.shows("This keeps trying.")
+  await alex("POST", `/sessions/${remote}/prompts`, { text: "From the phone ... and its end" })
+  finish()
+  const finishNext = await half()
+  await cable.plugIn()
+  await terminal.shows("Someone went on with this session after your stop, so the agent keeps working.")
+  await sleep(LOOKED)
+  assert.equal(await state(remote), "working")
+  finishNext()
+  const lines = await session.ends(/From the phone and its end$/)
+  assert.equal(said(lines, "Alex: From the phone"), 1, lines.join("\n"))
+  assert.equal(said(lines, "Your stop has arrived"), 0, lines.join("\n"))
+})
+
+test("the next prompt goes after a lost stop, and one that waited stays here", async () => {
+  const { session, terminal, remote, esc } = await atWork()
+  await cable.unplug()
+  await terminal.type("Waits")
+  await terminal.enter()
+  await terminal.shows("Waits")
+  await sleep(1_000)
+  // OpenCode's own key goes on with that at once.
+  await esc()
+  await terminal.shows("This keeps trying.")
+  await cable.plugIn()
+  await becomes(remote, "idle")
+  const before = await session.ends(/Not sent, because you stopped it before/)
+  assert.equal(said(before, ARRIVED), 1, before.join("\n"))
+
+  swarm.finishReply = nothing
+  await session.send("Half again ... rest")
+  await half()
+  await answers(terminal, "Half again")
+  await cable.unplug()
+  await esc()
+  await until("that it isn't known", async () => said(await session.story(), NOT_YET) === 2)
+  await session.send("Instead")
+  await sleep(4_000)
+  assert.equal(promptsIn(remote), 2)
+  await cable.plugIn()
+  const lines = await session.ends(/Instead$/)
+  assert.ok(lines.at(-1)!.startsWith(`Agent: ${ARRIVED}`), lines.join("\n"))
+  assert.deepEqual(readBy(remote), ["Half ... rest", "Half again ... rest", "Instead"])
+  const ended = swarm.database(`SELECT coalesce(entry->>'stopped', 'no') FROM session_entries WHERE session_id = '${remote}' AND entry->>'type' = 'ended' ORDER BY number`)
+  assert.deepEqual(ended.trim().split("\n"), ["true", "true", "no"])
+})
+
+test("a lost stop also counts for a prompt that OpenCode took back", async () => {
+  const { session, terminal, write, clears } = await atKeys("One")
+  const remote = await session.remote()
+  swarm.finishReply = nothing
+  await write("() ... Fix it")
+  await half()
+  await sleep(1_000)
+  await cable.unplug()
+  await stopsWithEsc(terminal)
+  await terminal.shows("This keeps trying.")
+  await clears()
+  await write("Instead")
+  await sleep(3_000)
+  assert.equal(promptsIn(remote), 2)
+  await cable.plugIn()
+  const lines = await session.ends(/Instead$/)
+  assert.equal(said(lines, ARRIVED), 1, lines.join("\n"))
+  assert.equal(said(lines, "Not sent"), 0, lines.join("\n"))
+  // Whether OpenCode took it back depends on what came first, its own step or that line.
+  const isGone = !lines.some((line) => line.startsWith("Alex: () ... Fix it"))
+  assert.deepEqual(readBy(remote), ["One", "() ... Fix it", "Instead", ...(isGone ? [replaces("() ... Fix it")] : [])])
+})
+
+test("/swarm-stop that got lost arrives too, and what the plugin keeps of it goes with the session", async () => {
+  const { session, terminal, remote } = await atWork()
+  await cable.unplug()
+  await api("POST", `${session.at}/command`, { name: "swarm-stop", text: "" })
+  await terminal.shows("This keeps trying.")
+  await cable.plugIn()
+  await becomes(remote, "idle")
+  await session.ends(`Agent: ${ARRIVED}`)
+  await terminal.close()
+  const kept = () => {
+    const database = new DatabaseSync(join(laptop.home, ".local/share/opencode/opencode.db"), { readOnly: true })
+    try {
+      return database.prepare("SELECT value FROM kv WHERE key LIKE ?").all("%native-stop/%").length
+    } finally {
+      database.close()
+    }
+  }
+  assert.equal(kept(), 0)
+  swarm.finishReply = nothing
+  await session.send("Half ... rest")
+  await half()
+  await cable.unplug()
+  await api("POST", `${session.at}/interrupt`, {})
+  await until("that it's kept", async () => kept() === 1)
+  await api("DELETE", session.at)
+  await until("that it's gone", async () => kept() === 0)
 })
 
 test("what another agent of a plan wrote doesn't look like Alex's in a normal session", async () => {
@@ -4519,7 +4713,9 @@ test("a prompt that arrived without its answer and was taken back is named too",
   await becomes(remote, "idle")
   await clears()
   await write("Instead")
-  await session.ends("Agent: Instead")
+  // The stop's answer got lost too, so this also says what became of that.
+  const lines = await session.ends(/^Agent: .*Instead$/)
+  assert.equal(said(lines, "Not sent"), 0, lines.join("\n"))
   assert.deepEqual(readBy(remote), ["One", "() ... Fix it", "Instead", replaces("() ... Fix it")])
 })
 
