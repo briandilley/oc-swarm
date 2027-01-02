@@ -16,7 +16,7 @@ const REMOVED: &str = "[key removed]";
 /// How GitHub begins its logins. Ordinary texts about them have less after that.
 const LOGINS: [&str; 6] = ["ghu_", "ghr_", "gho_", "ghp_", "ghs_", "github_pat_"];
 const SHORTEST_LOGIN: usize = 20;
-const LOGIN_REMOVED: &str = "[login removed]";
+pub const LOGIN_REMOVED: &str = "[login removed]";
 
 /// What an agent daemon says has these fields, with free text or with something that never looks like
 /// a key. The names in here stay. The same as in `agent/src/cleaning.ts`, without what is only in
@@ -180,6 +180,13 @@ impl Keys {
         (clean, rest)
     }
 
+    /// Whether all of this is a login, whatever follows.
+    pub fn is_login(&self, text: &str) -> bool {
+        // A longer key could begin with it.
+        let longest = self.0.first().map_or(0, |one| one.key.reveal().len());
+        text.len() >= longest && login(text) == Some(text.len())
+    }
+
     /// The same, along with a character that the database refuses.
     fn fix(&self, text: &str) -> String {
         self.remove(&text.replace('\0', "\u{fffd}"))
@@ -281,6 +288,11 @@ fn may_become_login(text: &str) -> bool {
             Some(rest) => secret_part(rest) == rest.len(),
             None => start.starts_with(text),
         })
+}
+
+/// What follows the rest of a login, if that ends in here.
+pub fn after_login(text: &str) -> &str {
+    &text[secret_part(text)..]
 }
 
 fn secret_part(text: &str) -> usize {

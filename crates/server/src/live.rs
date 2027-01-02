@@ -10,7 +10,11 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use crate::{history::LONGEST_ID, redact::Keys, turns::InLine};
+use crate::{
+    history::LONGEST_ID,
+    redact::{Keys, LOGIN_REMOVED, after_login},
+    turns::InLine,
+};
 
 /// How far a page may fall behind before it has to load the rest again.
 const MOST_WAITING: usize = 1024;
@@ -155,6 +159,8 @@ struct Text {
     shown: String,
     /// Could be the start of a key, so nobody sees it until more arrives.
     held: String,
+    /// What follows still belongs to a login that was removed.
+    in_login: bool,
 }
 
 impl Text {
@@ -163,17 +169,33 @@ impl Text {
             id,
             shown: String::new(),
             held: String::new(),
+            in_login: false,
         }
     }
 
     /// Returns what can be shown now.
     fn add(&mut self, more: &str, keys: &Keys) -> String {
-        if self.shown.len() + more.len() > LONGEST_TEXT {
+        if self.shown.len() + self.held.len() + more.len() > LONGEST_TEXT {
             return String::new();
         }
+        let more = if self.in_login {
+            after_login(more)
+        } else {
+            more
+        };
+        if more.is_empty() {
+            return String::new();
+        }
+        self.in_login = false;
         self.held.push_str(more);
-        let (clean, held) = keys.remove_so_far(&self.held);
+        let (mut clean, held) = keys.remove_so_far(&self.held);
         self.held = held.to_owned();
+        // It can be long, so it doesn't wait here for its end.
+        if keys.is_login(&self.held) {
+            self.held.clear();
+            self.in_login = true;
+            clean.push_str(LOGIN_REMOVED);
+        }
         self.shown.push_str(&clean);
         clean
     }
@@ -352,6 +374,8 @@ impl Drop for Request {
 
 #[cfg(test)]
 mod tests {
+    use crate::vault::Secret;
+
     use super::*;
 
     #[test]
@@ -403,6 +427,36 @@ mod tests {
         live.request(session).is_at(at(1));
         assert!(live.lock().is_empty());
     }
+
+    #[test]
+    fn a_login_disappears_while_it_is_written() {
+        let mut keys = Keys::default();
+        let long = format!("ghp_{}!and more", "aB3".repeat(10));
+        keys.add([(Uuid::nil(), Secret::new(&long))]);
+        let login = format!("ghp_{}", "aB3".repeat(1_000));
+        for (text, expected) in [
+            (format!("One {login}"), "One [login removed]"),
+            (format!("One {login}, two"), "One [login removed], two"),
+            (
+                format!("{login}\n{login}!"),
+                "[login removed]\n[login removed]!",
+            ),
+            (format!("One {long}."), "One [key removed]."),
+            ("One ghp_short!".into(), "One ghp_short!"),
+        ] {
+            for size in [1, 2, 7, 30, 5_000] {
+                let mut all = Text::new("text".into());
+                let mut shown = String::new();
+                for part in text.as_bytes().chunks(size) {
+                    shown.push_str(&all.add(std::str::from_utf8(part).unwrap(), &keys));
+                    assert!(all.held.len() <= long.len() + size, "{}", all.held.len());
+                }
+                assert_eq!(shown, expected, "{size}");
+                assert_eq!(all.shown, expected);
+            }
+        }
+    }
+
     #[test]
     fn only_small_updates_wait_for_pages() {
         let live = Live::default();
